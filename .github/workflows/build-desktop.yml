@@ -9,10 +9,15 @@ on:
         type: boolean
         default: false
   workflow_call:
+    secrets:
+      WINDOWS_CERTIFICATE_BASE64:
+        required: false
+      WINDOWS_CERTIFICATE_PASSWORD:
+        required: false
 
 # GitHub repository Settings must also allow Actions to create/update releases.
 permissions:
-  contents: write
+  contents: read
 
 concurrency:
   group: edall-desktop-installer
@@ -23,7 +28,7 @@ jobs:
     if: ${{ github.event_name == 'workflow_call' || inputs.confirm_release }}
     runs-on: windows-latest
     permissions:
-      contents: write
+      contents: read
     steps:
       - uses: actions/checkout@v4
 
@@ -331,30 +336,31 @@ jobs:
           if-no-files-found: error
           retention-days: 30
 
-      - name: Publish Installer to GitHub Release
-        if: ${{ github.event_name == 'workflow_dispatch' && inputs.confirm_release }}
-        shell: pwsh
-        continue-on-error: true
+  publish:
+    if: ${{ github.event_name == 'workflow_dispatch' && inputs.confirm_release }}
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Download the installer artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: EdAll-Desktop-Installer-v2.6.2
+          path: publish-artifact
+
+      - name: Publish installer to the Education GitHub Release
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
         run: |
-          $ErrorActionPreference = 'Stop'
-          $tag = 'Education'
-          $repo = $env:GH_REPO
-          $releaseExists = $false
-
-          gh release view $tag --repo $repo *> $null
-          if ($LASTEXITCODE -eq 0) { $releaseExists = $true }
-
-          if ($releaseExists) {
-            Write-Host "Release '$tag' exists; replacing only the EdAll-Setup.exe asset."
-            gh release upload $tag 'EdAll-Setup.exe' --clobber --repo $repo
-            if ($LASTEXITCODE -ne 0) { throw 'GitHub could not upload the installer asset. Check repository Actions permissions.' }
-            gh release edit $tag --title 'EdAll Desktop v2.6.2' --notes 'EdAll Desktop installer. Download EdAll-Setup.exe and run it on Windows x64.' --repo $repo
-            if ($LASTEXITCODE -ne 0) { throw 'Installer uploaded, but GitHub could not update the release title/notes.' }
-          } else {
-            Write-Host "Release '$tag' was not found; creating it."
-            gh release create $tag 'EdAll-Setup.exe' --title 'EdAll Desktop v2.6.2' --notes 'EdAll Desktop installer. Download EdAll-Setup.exe and run it on Windows x64.' --repo $repo
-            if ($LASTEXITCODE -ne 0) { throw 'GitHub could not create the release. Check repository Actions permissions.' }
-          }
+          set -euo pipefail
+          installer="publish-artifact/EdAll-Setup.exe"
+          test -s "$installer" || { echo "::error::Missing packaged installer artifact."; exit 1; }
+          tag="Education"
+          if gh release view "$tag" --repo "$GH_REPO" >/dev/null 2>&1; then
+            gh release upload "$tag" "$installer" --clobber --repo "$GH_REPO"
+            gh release edit "$tag" --title "EdAll Desktop v2.6.2" --notes "EdAll Desktop installer. Download EdAll-Setup.exe and run it on Windows x64." --repo "$GH_REPO"
+          else
+            gh release create "$tag" "$installer" --title "EdAll Desktop v2.6.2" --notes "EdAll Desktop installer. Download EdAll-Setup.exe and run it on Windows x64." --repo "$GH_REPO"
+          fi
