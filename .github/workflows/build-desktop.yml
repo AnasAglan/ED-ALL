@@ -8,6 +8,7 @@ on:
         required: true
         type: boolean
         default: false
+  workflow_call:
 
 # GitHub repository Settings must also allow Actions to create/update releases.
 permissions:
@@ -19,7 +20,7 @@ concurrency:
 
 jobs:
   build:
-    if: ${{ inputs.confirm_release }}
+    if: ${{ github.event_name == 'workflow_call' || inputs.confirm_release }}
     runs-on: windows-latest
     permissions:
       contents: write
@@ -331,6 +332,7 @@ jobs:
           retention-days: 30
 
       - name: Publish Installer to GitHub Release
+        if: ${{ github.event_name == 'workflow_dispatch' && inputs.confirm_release }}
         shell: pwsh
         continue-on-error: true
         env:
