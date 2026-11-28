@@ -1,0 +1,17 @@
+name: Validate encrypted offline Windows installer package
+
+on:
+  pull_request:
+    paths:
+      - "electron/**"
+      - ".github/workflows/build-desktop.yml"
+      - ".github/workflows/validate-desktop-installer-pr.yml"
+
+permissions:
+  contents: read
+
+jobs:
+  build-installer-artifact:
+    # Reuse the actual public-installer build, but the workflow_call event
+    # skips the GitHub Release upload and only leaves a temporary Actions artifact.
+    uses: ./.github/workflows/build-desktop.yml
