@@ -1,0 +1,39 @@
+name: Validate encrypted Windows offline installer sources
+on:
+  pull_request:
+    paths:
+      - "electron/**"
+      - ".github/workflows/validate-desktop-offline.yml"
+  push:
+    branches: [main]
+    paths:
+      - "electron/**"
+      - ".github/workflows/validate-desktop-offline.yml"
+permissions:
+  contents: read
+jobs:
+  validate:
+    runs-on: windows-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+      - name: Validate runtime JavaScript syntax
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          foreach ($file in @(
+            'electron\main.cjs','electron\preload.cjs','electron\offline-library.cjs',
+            'electron\offline-vault.cjs','electron\safe-storage-adapter.cjs','electron\offline.js'
+          )) {
+            node --check $file
+            if ($LASTEXITCODE -ne 0) { throw "JavaScript syntax validation failed: $file" }
+          }
+      - name: Run encrypted vault, library and installer integration tests
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          node --test electron/offline-vault.test.cjs electron/offline-library.test.cjs electron/offline-installer-integration.test.cjs
+          if ($LASTEXITCODE -ne 0) { throw 'Encrypted offline desktop tests failed.' }
