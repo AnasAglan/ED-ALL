@@ -3,8 +3,8 @@ run-name: Build EdAll Desktop Installer v2.6.2
 on:
   workflow_dispatch:
     inputs:
-      confirm_release:
-        description: "Confirm publishing the Windows installer after the physical Windows 10 release checks pass."
+      confirm_build:
+        description: "Confirm that an isolated Windows installer build should run and upload an Actions artifact only."
         required: true
         type: boolean
         default: false
@@ -25,7 +25,7 @@ concurrency:
 
 jobs:
   build:
-    if: ${{ github.event_name == 'workflow_call' || inputs.confirm_release }}
+    if: ${{ github.event_name == 'workflow_call' || inputs.confirm_build }}
     runs-on: windows-latest
     permissions:
       contents: read
@@ -335,32 +335,3 @@ jobs:
           path: EdAll-Store.msix
           if-no-files-found: error
           retention-days: 30
-
-  publish:
-    if: ${{ github.event_name == 'workflow_dispatch' && inputs.confirm_release }}
-    needs: build
-    runs-on: ubuntu-latest
-    permissions:
-      contents: write
-    steps:
-      - name: Download the installer artifact
-        uses: actions/download-artifact@v4
-        with:
-          name: EdAll-Desktop-Installer-v2.6.2
-          path: publish-artifact
-
-      - name: Publish installer to the Education GitHub Release
-        env:
-          GH_TOKEN: ${{ github.token }}
-          GH_REPO: ${{ github.repository }}
-        run: |
-          set -euo pipefail
-          installer="publish-artifact/EdAll-Setup.exe"
-          test -s "$installer" || { echo "::error::Missing packaged installer artifact."; exit 1; }
-          tag="Education"
-          if gh release view "$tag" --repo "$GH_REPO" >/dev/null 2>&1; then
-            gh release upload "$tag" "$installer" --clobber --repo "$GH_REPO"
-            gh release edit "$tag" --title "EdAll Desktop v2.6.2" --notes "EdAll Desktop installer. Download EdAll-Setup.exe and run it on Windows x64." --repo "$GH_REPO"
-          else
-            gh release create "$tag" "$installer" --title "EdAll Desktop v2.6.2" --notes "EdAll Desktop installer. Download EdAll-Setup.exe and run it on Windows x64." --repo "$GH_REPO"
-          fi
