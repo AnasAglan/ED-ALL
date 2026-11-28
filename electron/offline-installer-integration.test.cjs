@@ -9,6 +9,7 @@ const read = file => fs.readFileSync(path.join(__dirname, file), 'utf8');
 const main = read('main.cjs');
 const preload = read('preload.cjs');
 const workflow = fs.readFileSync(path.join(__dirname, '..', '.github', 'workflows', 'build-desktop.yml'), 'utf8');
+const publishWorkflow = fs.readFileSync(path.join(__dirname, '..', '.github', 'workflows', 'publish-desktop-release.yml'), 'utf8');
 
 test('offline download is authorized against the current ED-ALL account and exact lesson before yt-dlp extraction', () => {
   for (const marker of [
@@ -61,5 +62,7 @@ test('installer copies all runtime modules and requires explicit release confirm
     'main.cjs','preload.cjs','offline-library.cjs','offline-vault.cjs',
     'safe-storage-adapter.cjs','offline.html','offline.js'
   ]) assert.ok(workflow.includes(`'${file}'`), `installer source list is missing ${file}`);
-  assert.ok(workflow.includes('confirm_release'));
+  assert.ok(workflow.includes('confirm_build'));
+  assert.ok(publishWorkflow.includes('confirm_public_release'));
+  assert.ok(publishWorkflow.includes('contents: write'));
 });
