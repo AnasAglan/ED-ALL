@@ -99,7 +99,22 @@ async function authorizeOfflineDownload({ courseId, lessonId, videoId, accessTok
     backend.search || backend.hash
   ) throw new Error('The platform backend URL is not an approved HTTPS Supabase endpoint.');
 
-  const endpoint = new URL('/functions/v1/authorize-offline-download', backend.origin);
+  const stagingBackend =
+    host === 'c--4d956767-2768-416c-981b-79ff624686eb-prod.lovable.cloud' ||
+    host === 'atpltvpwfammcnxcpvop.supabase.co';
+  // Staging native clients use the isolated JWT/RLS Worker. Production remains on
+  // the current Supabase Function until the Production Worker passes Staging gates.
+  const endpoint = stagingBackend
+    ? new URL('https://edall-offline-download-auth-staging.anasaglan2011.workers.dev')
+    : new URL('/functions/v1/authorize-offline-download', backend.origin);
+  const requestHeaders = {
+    Authorization: 'Bearer ' + accessToken,
+    apikey: publishableKey,
+    Accept: 'application/json',
+    'Content-Type': 'application/json'
+  };
+  // Native requests omit Origin so the Worker can apply the non-browser path.
+  if (!stagingBackend) requestHeaders.Origin = ORIGIN;
   let response;
   try {
     response = await fetch(endpoint, {
@@ -107,13 +122,7 @@ async function authorizeOfflineDownload({ courseId, lessonId, videoId, accessTok
       redirect: 'error',
       cache: 'no-store',
       signal: AbortSignal.timeout(30000),
-      headers: {
-        Authorization: 'Bearer ' + accessToken,
-        apikey: publishableKey,
-        Origin: ORIGIN,
-        Accept: 'application/json',
-        'Content-Type': 'application/json'
-      },
+      headers: requestHeaders,
       body: JSON.stringify({
         course_id: courseId,
         lesson_id: lessonId,
