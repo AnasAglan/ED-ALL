@@ -102,19 +102,24 @@ async function authorizeOfflineDownload({ courseId, lessonId, videoId, accessTok
   const stagingBackend =
     host === 'c--4d956767-2768-416c-981b-79ff624686eb-prod.lovable.cloud' ||
     host === 'atpltvpwfammcnxcpvop.supabase.co';
-  // Staging native clients use the isolated JWT/RLS Worker. Production remains on
-  // the current Supabase Function until the Production Worker passes Staging gates.
-  const endpoint = stagingBackend
-    ? new URL('https://edall-offline-download-auth-staging.anasaglan2011.workers.dev')
-    : new URL('/functions/v1/authorize-offline-download', backend.origin);
+  const productionBackend = host === 'iuaddjoofgrirzslzqfy.supabase.co';
+  if (!stagingBackend && !productionBackend) {
+    throw new Error('The platform backend is not a recognized ED-ALL environment.');
+  }
+  // Both environments use separate JWT/RLS Workers and exact environment-specific
+  // Supabase projects. The native client never falls back to a legacy service route.
+  const endpoint = new URL(stagingBackend
+    ? 'https://edall-offline-download-auth-staging.anasaglan2011.workers.dev'
+    : 'https://edall-offline-download-auth.anasaglan2011.workers.dev');
   const requestHeaders = {
     Authorization: 'Bearer ' + accessToken,
     apikey: publishableKey,
     Accept: 'application/json',
     'Content-Type': 'application/json'
   };
-  // Native requests omit Origin so the Worker can apply the non-browser path.
-  if (!stagingBackend) requestHeaders.Origin = ORIGIN;
+  // Production Worker has the public website origin allowlisted. Staging native
+  // calls omit Origin; browser callers remain restricted by the Worker's exact CORS list.
+  if (productionBackend) requestHeaders.Origin = ORIGIN;
   let response;
   try {
     response = await fetch(endpoint, {
