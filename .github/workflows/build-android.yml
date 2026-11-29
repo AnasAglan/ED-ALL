@@ -1200,19 +1200,18 @@ jobs:
                       normalizedBackend.equals("https://c--4d956767-2768-416c-981b-79ff624686eb-prod.lovable.cloud") ||
                       normalizedBackend.equals("https://atpltvpwfammcnxcpvop.supabase.co");
                   String authorizationUrl = stagingBackend
-                      ? "https://edall-offline-download-auth-staging.anasaglan2011.workers.dev"
-                      : normalizedBackend + "/functions/v1/authorize-offline-download";
-                  okhttp3.Request.Builder authorizationRequest = new okhttp3.Request.Builder()
+                      ? "https://edall-offline-download-auth-staging.anasaglan2011.workers.dev/"
+                      : "https://edall-offline-download-auth.anasaglan2011.workers.dev/";
+                  // Both native clients use the environment-specific Worker. The
+                  // Worker owns its Supabase URL/key; send only the caller JWT and
+                  // exact course/lesson/video IDs. No Origin or CORS preflight is used.
+                  okhttp3.Request request = new okhttp3.Request.Builder()
                       .url(authorizationUrl)
                       .header("Authorization", "Bearer " + accessToken)
-                      .header("apikey", publishableKey)
-                      .header("Accept", "application/json");
-                  // Native requests do not need CORS Origin headers. The Staging Worker
-                  // allows missing Origin only for JWT-authenticated native clients.
-                  if (!stagingBackend) {
-                      authorizationRequest.header("Origin", "https://edall.lovable.app");
-                  }
-                  okhttp3.Request request = authorizationRequest.post(body).build();
+                      .header("Accept", "application/json")
+                      .header("Content-Type", "application/json")
+                      .post(body)
+                      .build();
           
                   okhttp3.OkHttpClient client = new okhttp3.OkHttpClient.Builder()
                       .connectTimeout(15, java.util.concurrent.TimeUnit.SECONDS)
@@ -3927,13 +3926,19 @@ jobs:
           activity = Path("android-project/app/src/main/java/app/lovable/edall/MainActivity.java").read_text()
           store = Path("android-project/app/src/main/java/app/lovable/edall/OfflineMediaStore.java").read_text()
           gradle = Path("android-project/app/build.gradle").read_text()
+          authorization_start = bridge.index("private String authorizeOfflineDownload(")
+          authorization_end = bridge.index("@JavascriptInterface", authorization_start)
+          authorization = bridge[authorization_start:authorization_end]
           checks = {
               "Pinned NewPipe dependency": "NewPipeExtractor:v0.26.5" in gradle,
               "Native extraction uses NewPipe": "YoutubeStreamExtractor" in bridge and "ServiceList.YouTube" in bridge,
               "Signed stream cache expires": "cacheExpiresAt" in bridge,
               "Force refresh reaches Android bridge": "final boolean force" in bridge and "force === true" in activity,
               "Lovable Cloud backend support": 'host.endsWith(".lovable.cloud")' in bridge,
-              "Server-side offline authorization": "functions/v1/authorize-offline-download" in bridge and "edall-offline-download-auth-staging.anasaglan2011.workers.dev" in bridge,
+              "Production and Staging use isolated authorization Workers": "edall-offline-download-auth.anasaglan2011.workers.dev" in authorization and "edall-offline-download-auth-staging.anasaglan2011.workers.dev" in authorization,
+              "Native authorization sends the caller JWT": '"Authorization", "Bearer " + accessToken' in authorization,
+              "Native Worker request does not send a client backend key": "functions/v1/authorize-offline-download" not in authorization and 'header("apikey", publishableKey)' not in authorization,
+              "Supabase publishable key stays isolated to Auth identity verification": 'header("apikey", publishableKey)' in bridge,
               "Chunked versioned encrypted format": '"video-chunked-v2"' in store and '"EDALL02"' in store,
               "Authenticated header and per-chunk AES-GCM": "headerAad" in store and "chunkAad" in store and "cipher.doFinal(sealed)" in store,
               "Playback uses Android MediaDataSource": "extends MediaDataSource" in store and "setDataSource(dataSource)" in Path("android-project/app/src/main/java/app/lovable/edall/OfflinePlayerActivity.java").read_text(),
