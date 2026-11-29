@@ -1199,17 +1199,22 @@ jobs:
                   boolean stagingBackend =
                       normalizedBackend.equals("https://c--4d956767-2768-416c-981b-79ff624686eb-prod.lovable.cloud") ||
                       normalizedBackend.equals("https://atpltvpwfammcnxcpvop.supabase.co");
+                  boolean productionBackend =
+                      normalizedBackend.equals("https://iuaddjoofgrirzslzqfy.supabase.co");
+                  if (!stagingBackend && !productionBackend) {
+                      throw new Exception("عنوان قاعدة البيانات لا يطابق بيئة ED-ALL معتمدة.");
+                  }
                   String authorizationUrl = stagingBackend
                       ? "https://edall-offline-download-auth-staging.anasaglan2011.workers.dev"
-                      : normalizedBackend + "/functions/v1/authorize-offline-download";
+                      : "https://edall-offline-download-auth.anasaglan2011.workers.dev";
                   okhttp3.Request.Builder authorizationRequest = new okhttp3.Request.Builder()
                       .url(authorizationUrl)
                       .header("Authorization", "Bearer " + accessToken)
                       .header("apikey", publishableKey)
                       .header("Accept", "application/json");
-                  // Native requests do not need CORS Origin headers. The Staging Worker
-                  // allows missing Origin only for JWT-authenticated native clients.
-                  if (!stagingBackend) {
+                  // Production is allowlisted for the live site origin. Native Staging
+                  // requests omit Origin and still require a valid user JWT.
+                  if (productionBackend) {
                       authorizationRequest.header("Origin", "https://edall.lovable.app");
                   }
                   okhttp3.Request request = authorizationRequest.post(body).build();
