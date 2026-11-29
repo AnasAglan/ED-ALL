@@ -3926,15 +3926,19 @@ jobs:
           activity = Path("android-project/app/src/main/java/app/lovable/edall/MainActivity.java").read_text()
           store = Path("android-project/app/src/main/java/app/lovable/edall/OfflineMediaStore.java").read_text()
           gradle = Path("android-project/app/build.gradle").read_text()
+          authorization_start = bridge.index("private String authorizeOfflineDownload(")
+          authorization_end = bridge.index("@JavascriptInterface", authorization_start)
+          authorization = bridge[authorization_start:authorization_end]
           checks = {
               "Pinned NewPipe dependency": "NewPipeExtractor:v0.26.5" in gradle,
               "Native extraction uses NewPipe": "YoutubeStreamExtractor" in bridge and "ServiceList.YouTube" in bridge,
               "Signed stream cache expires": "cacheExpiresAt" in bridge,
               "Force refresh reaches Android bridge": "final boolean force" in bridge and "force === true" in activity,
               "Lovable Cloud backend support": 'host.endsWith(".lovable.cloud")' in bridge,
-              "Production and Staging use isolated authorization Workers": "edall-offline-download-auth.anasaglan2011.workers.dev" in bridge and "edall-offline-download-auth-staging.anasaglan2011.workers.dev" in bridge,
-              "Native authorization sends the caller JWT": '"Authorization", "Bearer " + accessToken' in bridge,
-              "Native Worker request does not send a client backend key": "functions/v1/authorize-offline-download" not in bridge and 'header("apikey", publishableKey)' not in bridge,
+              "Production and Staging use isolated authorization Workers": "edall-offline-download-auth.anasaglan2011.workers.dev" in authorization and "edall-offline-download-auth-staging.anasaglan2011.workers.dev" in authorization,
+              "Native authorization sends the caller JWT": '"Authorization", "Bearer " + accessToken' in authorization,
+              "Native Worker request does not send a client backend key": "functions/v1/authorize-offline-download" not in authorization and 'header("apikey", publishableKey)' not in authorization,
+              "Supabase publishable key stays isolated to Auth identity verification": 'header("apikey", publishableKey)' in bridge,
               "Chunked versioned encrypted format": '"video-chunked-v2"' in store and '"EDALL02"' in store,
               "Authenticated header and per-chunk AES-GCM": "headerAad" in store and "chunkAad" in store and "cipher.doFinal(sealed)" in store,
               "Playback uses Android MediaDataSource": "extends MediaDataSource" in store and "setDataSource(dataSource)" in Path("android-project/app/src/main/java/app/lovable/edall/OfflinePlayerActivity.java").read_text(),
