@@ -3938,7 +3938,7 @@ jobs:
               "Signed stream cache expires": "cacheExpiresAt" in bridge,
               "Force refresh reaches Android bridge": "final boolean force" in bridge and "force === true" in activity,
               "Lovable Cloud backend support": 'host.endsWith(".lovable.cloud")' in bridge,
-              "Server-side offline authorization": "functions/v1/authorize-offline-download" in bridge and "edall-offline-download-auth-staging.anasaglan2011.workers.dev" in bridge,
+              "Server-side offline authorization": "edall-offline-download-auth-staging.anasaglan2011.workers.dev" in bridge and "edall-offline-download-auth.anasaglan2011.workers.dev" in bridge and "productionBackend" in bridge and "functions/v1/authorize-offline-download" not in bridge,
               "Chunked versioned encrypted format": '"video-chunked-v2"' in store and '"EDALL02"' in store,
               "Authenticated header and per-chunk AES-GCM": "headerAad" in store and "chunkAad" in store and "cipher.doFinal(sealed)" in store,
               "Playback uses Android MediaDataSource": "extends MediaDataSource" in store and "setDataSource(dataSource)" in Path("android-project/app/src/main/java/app/lovable/edall/OfflinePlayerActivity.java").read_text(),
