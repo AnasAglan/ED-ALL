@@ -27,12 +27,14 @@ test('offline download is authorized against the current ED-ALL account and exac
   assert.ok(main.indexOf("authorizeOfflineDownload({") < main.indexOf("const bundle = await extract(String(id), false)"));
 });
 
-test('Staging offline authorization routes to the isolated Worker and Production retains the Edge Function', () => {
+test('Staging and Production offline authorization route to their isolated JWT/RLS Workers', () => {
   assert.ok(main.includes("edall-offline-download-auth-staging.anasaglan2011.workers.dev"));
+  assert.ok(main.includes("edall-offline-download-auth.anasaglan2011.workers.dev"));
   assert.ok(main.includes("host === 'c--4d956767-2768-416c-981b-79ff624686eb-prod.lovable.cloud'"));
   assert.ok(main.includes("host === 'atpltvpwfammcnxcpvop.supabase.co'"));
-  assert.ok(main.includes("'/functions/v1/authorize-offline-download'"));
-  assert.ok(main.includes("if (!stagingBackend) requestHeaders.Origin = ORIGIN"));
+  assert.ok(main.includes("host === 'iuaddjoofgrirzslzqfy.supabase.co'"));
+  assert.ok(main.includes("if (productionBackend) requestHeaders.Origin = ORIGIN"));
+  assert.ok(!main.includes("'/functions/v1/authorize-offline-download'"));
 });
 
 test('the media protocol serves encrypted offline tracks and desktop extraction stays yt-dlp-only', () => {
