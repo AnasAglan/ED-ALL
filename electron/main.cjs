@@ -102,19 +102,19 @@ async function authorizeOfflineDownload({ courseId, lessonId, videoId, accessTok
   const stagingBackend =
     host === 'c--4d956767-2768-416c-981b-79ff624686eb-prod.lovable.cloud' ||
     host === 'atpltvpwfammcnxcpvop.supabase.co';
-  // Staging native clients use the isolated JWT/RLS Worker. Production remains on
-  // the current Supabase Function until the Production Worker passes Staging gates.
+  // Both environments use their isolated Cloudflare JWT/RLS Worker.
+  // The Worker owns its backend URL and publishable key; native clients send
+  // only the caller's short-lived access token and exact lesson/video IDs.
   const endpoint = stagingBackend
-    ? new URL('https://edall-offline-download-auth-staging.anasaglan2011.workers.dev')
-    : new URL('/functions/v1/authorize-offline-download', backend.origin);
+    ? new URL('https://edall-offline-download-auth-staging.anasaglan2011.workers.dev/')
+    : new URL('https://edall-offline-download-auth.anasaglan2011.workers.dev/');
   const requestHeaders = {
     Authorization: 'Bearer ' + accessToken,
-    apikey: publishableKey,
     Accept: 'application/json',
     'Content-Type': 'application/json'
   };
-  // Native requests omit Origin so the Worker can apply the non-browser path.
-  if (!stagingBackend) requestHeaders.Origin = ORIGIN;
+  // Native requests omit Origin and CORS preflight; the Worker still verifies
+  // the bearer JWT and applies caller-scoped Supabase RLS before authorizing.
   let response;
   try {
     response = await fetch(endpoint, {
