@@ -107,13 +107,26 @@ jobs:
           }
 
           # 4. Download pinned current yt-dlp and Deno tools; no self-update at runtime.
-          Invoke-WebRequest -Uri "https://github.com/yt-dlp/yt-dlp/releases/download/2026.10.21/yt-dlp.exe" -OutFile (Join-Path $appRoot 'bin\yt-dlp.exe')
-          Invoke-WebRequest -Uri "https://github.com/denoland/deno/releases/download/v2.9.8/deno-x86_64-pc-windows-msvc.zip" -OutFile 'deno.zip'
-          if (-not (Test-Path (Join-Path $appRoot 'bin\yt-dlp.exe')) -or (Get-Item (Join-Path $appRoot 'bin\yt-dlp.exe')).Length -lt 1000000) { throw 'yt-dlp.exe download failed or is too small.' }
-          if (-not (Test-Path 'deno.zip') -or (Get-Item 'deno.zip').Length -lt 1000000) { throw 'Deno archive download failed or is too small.' }
-          Expand-Archive -LiteralPath deno.zip -DestinationPath (Join-Path $appRoot 'bin') -Force
-          Remove-Item deno.zip -Force
-          if (-not (Test-Path (Join-Path $appRoot 'bin\deno.exe'))) { throw 'deno.exe was not found after extracting Deno.' }
+          $ytDlpPath = Join-Path $appRoot 'bin\yt-dlp.exe'
+          Invoke-WebRequest -Uri "https://github.com/yt-dlp/yt-dlp/releases/download/2026.11.23/yt-dlp.exe" -OutFile $ytDlpPath
+          $ytDlpExpected = "622ed48023cac1daa52a3bf3a6ac38f03514de214b5f0fa069389fd0f6d17e5c"
+          $ytDlpActual = (Get-FileHash -Algorithm SHA256 -LiteralPath $ytDlpPath).Hash.ToLowerInvariant()
+          if ($ytDlpActual -ne $ytDlpExpected) { throw 'yt-dlp.exe SHA-256 mismatch; refusing to package an unverified executable.' }
+
+          $denoVersion = "v2.9.8"
+          $denoAsset = "deno-x86_64-pc-windows-msvc.zip"
+          $denoBase = "https://github.com/denoland/deno/releases/download/$denoVersion"
+          $denoZip = Join-Path $PWD "deno.zip"
+          $denoChecksum = Join-Path $PWD "$denoAsset.sha256sum"
+          Invoke-WebRequest -Uri "$denoBase/$denoAsset" -OutFile $denoZip
+          Invoke-WebRequest -Uri "$denoBase/$denoAsset.sha256sum" -OutFile $denoChecksum
+          $denoExpected = [regex]::Match((Get-Content -Raw -LiteralPath $denoChecksum), "[0-9a-fA-F]{64}").Value.ToLowerInvariant()
+          if (-not $denoExpected) { throw 'Deno release checksum file did not contain a SHA-256 digest.' }
+          $denoActual = (Get-FileHash -Algorithm SHA256 -LiteralPath $denoZip).Hash.ToLowerInvariant()
+          if ($denoActual -ne $denoExpected) { throw 'Deno archive SHA-256 mismatch; refusing to package an unverified executable.' }
+          Expand-Archive -LiteralPath $denoZip -DestinationPath (Join-Path $appRoot 'bin') -Force
+          Remove-Item $denoZip, $denoChecksum -Force
+          if (-not (Test-Path (Join-Path $appRoot 'bin\deno.exe'))) { throw 'deno.exe was not found after extracting the verified Deno archive.' }
 
           # 4. كتابة ملفات التطبيق الداخلية
           @'
