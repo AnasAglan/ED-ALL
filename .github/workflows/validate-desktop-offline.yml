@@ -4,6 +4,7 @@ on:
     paths:
       - "electron/**"
       - ".github/workflows/validate-desktop-offline.yml"
+      - ".github/workflows/publish-desktop-release.yml"
   push:
     branches: [main]
     paths:
