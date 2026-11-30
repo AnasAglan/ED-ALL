@@ -75,3 +75,38 @@ test('installer copies all runtime modules and requires explicit release confirm
   assert.ok(publishWorkflow.includes('confirm_public_release'));
   assert.ok(publishWorkflow.includes('contents: write'));
 });
+
+
+test('Windows desktop bundle pins a current yt-dlp build and verifies native-tool checksums', () => {
+  assert.ok(workflow.includes('2026.11.23/yt-dlp.exe'));
+  assert.ok(workflow.includes('622ed48023cac1daa52a3bf3a6ac38f03514de214b5f0fa069389fd0f6d17e5c'));
+  assert.ok(workflow.includes('Get-FileHash -Algorithm SHA256'));
+  assert.ok(workflow.includes('denoAsset.sha256sum'));
+  assert.ok(workflow.includes('Deno archive SHA-256 mismatch'));
+});
+
+test('public Windows release rejects feature-branch or stale installer artifacts before download', () => {
+  for (const marker of [
+    'Verify selected build run is the current successful main installer build',
+    '.head_branch',
+    '.head_sha',
+    '.workflow_id',
+    'actions/runs/$BUILD_RUN_ID/artifacts',
+    'EdAll-Desktop-Installer-v2.6.2',
+    'expired'
+  ]) assert.ok(publishWorkflow.includes(marker), `release gate is missing ${marker}`);
+});
+
+
+test('Windows installer uses the version-controlled icon rather than fetching it through production Cloudflare', () => {
+  assert.ok(workflow.includes("Copy-Item 'assets\\edall.ico' 'staging\\icon.ico'"));
+  assert.equal(workflow.includes('edall.lovable.app/__l5e/assets-v1/'), false);
+});
+
+
+test('Windows installer fetches its offline platform snapshot from a pinned source commit, not production Cloudflare', () => {
+  assert.ok(workflow.includes('raw.githubusercontent.com/AnasAglan/edall/'));
+  assert.ok(workflow.includes('$platformCommit = "ce5a0efefcab167e46921ff1093eb40949dd6b95"'));
+  assert.ok(workflow.includes('$platformUri = "https://raw.githubusercontent.com/AnasAglan/edall/$platformCommit/public/ed_master.html"'));
+  assert.equal(workflow.includes('edall.lovable.app/ed_master.html'), false);
+});
