@@ -102,3 +102,10 @@ test('Windows installer uses the version-controlled icon rather than fetching it
   assert.ok(workflow.includes("Copy-Item 'assets\\edall.ico' 'staging\\icon.ico'"));
   assert.equal(workflow.includes('edall.lovable.app/__l5e/assets-v1/'), false);
 });
+
+
+test('Windows installer fetches its offline platform snapshot from a pinned source commit, not production Cloudflare', () => {
+  assert.ok(workflow.includes('raw.githubusercontent.com/AnasAglan/edall/'));
+  assert.ok(workflow.includes('ce5a0efefcab167e46921ff1093eb40949dd6b95/public/ed_master.html'));
+  assert.equal(workflow.includes('edall.lovable.app/ed_master.html'), false);
+});
