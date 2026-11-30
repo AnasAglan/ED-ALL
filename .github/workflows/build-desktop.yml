@@ -84,13 +84,17 @@ jobs:
             Write-Warning 'No Windows code-signing certificate configured; SmartScreen reputation warning may remain.'
           }
 
-          # 3. Download a local fallback copy of the platform and validate it.
+          # 3. Download a deterministic local fallback copy from the platform source repository.
+          # Pin the exact web-source commit so an installer always records which platform snapshot it contains.
+          $platformCommit = "ce5a0efefcab167e46921ff1093eb40949dd6b95"
+          $platformUri = "https://raw.githubusercontent.com/AnasAglan/edall/$platformCommit/public/ed_master.html"
           $platformPath = Join-Path $appRoot 'platform\ed_master.html'
-          Invoke-WebRequest -Uri "https://edall.lovable.app/ed_master.html" -OutFile $platformPath
+          Invoke-WebRequest -Uri $platformUri -OutFile $platformPath
+          Write-Host "Bundled platform HTML from AnasAglan/edall commit $platformCommit."
           $platformHtml = [System.IO.File]::ReadAllText((Resolve-Path $platformPath))
           if ($platformHtml.Length -lt 100000 -or -not $platformHtml.Contains('async function _edDesktopOpen') -or -not $platformHtml.Contains('</html>')) { throw 'Downloaded platform HTML is incomplete or does not contain the desktop video integration.' }
           if (-not $platformHtml.Contains('EDALL_EXAM_CONFIRM_V260') -or -not $platformHtml.Contains('data-edall-exam-confirm')) {
-            throw 'The live platform has not been updated with the EdAll exam fixes. Deploy ed_master_exam_fixed_v2.6.0.html to the live platform first, then rerun this workflow.'
+            throw 'The pinned platform source is missing the required EdAll exam confirmation markers; update the platform commit pin only after validating a newer source.'
           }
           $examStart = $platformHtml.IndexOf('// ==================== EXAM SYSTEM (MULTIPLE EXAMS) ====================')
           $examEnd = if ($examStart -ge 0) { $platformHtml.IndexOf('function getPendingEssayCount', $examStart) } else { -1 }
