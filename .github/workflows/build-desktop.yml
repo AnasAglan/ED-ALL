@@ -52,8 +52,9 @@ jobs:
           if (-not (Test-Path 'staging\runtime\electron.exe')) { throw 'electron.exe was not found in the Electron archive.' }
           Rename-Item -Path 'staging\runtime\electron.exe' -NewName 'EdAll.exe'
 
-          # 2. Keep the existing EdAll site icon; validate and embed it into the actual .exe too.
-          Invoke-WebRequest -Uri "https://edall.lovable.app/__l5e/assets-v1/d9e6ad1c-83d1-43cc-8862-35d46ef80b5e/edall.ico" -OutFile 'staging\icon.ico'
+          # 2. Use the repository-vendored EdAll icon. Do not fetch assets from the
+          # Cloudflare-protected production site during CI; a challenge page is not an ICO.
+          Copy-Item 'assets\edall.ico' 'staging\icon.ico' -Force
           $iconBytes = [System.IO.File]::ReadAllBytes((Resolve-Path 'staging\icon.ico'))
           if ($iconBytes.Length -lt 1024 -or $iconBytes[0] -ne 0 -or $iconBytes[1] -ne 0 -or $iconBytes[2] -ne 1 -or $iconBytes[3] -ne 0) { throw 'The downloaded EdAll icon is not a valid ICO file.' }
           Copy-Item 'staging\icon.ico' (Join-Path $appRoot 'icon.ico') -Force
