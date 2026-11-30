@@ -81,7 +81,7 @@ test('Windows desktop bundle pins a current yt-dlp build and verifies native-too
   assert.ok(workflow.includes('2026.11.23/yt-dlp.exe'));
   assert.ok(workflow.includes('622ed48023cac1daa52a3bf3a6ac38f03514de214b5f0fa069389fd0f6d17e5c'));
   assert.ok(workflow.includes('Get-FileHash -Algorithm SHA256'));
-  assert.ok(workflow.includes('deno-x86_64-pc-windows-msvc.zip.sha256sum'));
+  assert.ok(workflow.includes('denoAsset.sha256sum'));
   assert.ok(workflow.includes('Deno archive SHA-256 mismatch'));
 });
 
