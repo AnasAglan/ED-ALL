@@ -96,3 +96,9 @@ test('public Windows release rejects feature-branch or stale installer artifacts
     'expired'
   ]) assert.ok(publishWorkflow.includes(marker), `release gate is missing ${marker}`);
 });
+
+
+test('Windows installer uses the version-controlled icon rather than fetching it through production Cloudflare', () => {
+  assert.ok(workflow.includes("Copy-Item 'assets\\edall.ico' 'staging\\icon.ico'"));
+  assert.equal(workflow.includes('edall.lovable.app/__l5e/assets-v1/'), false);
+});
