@@ -389,6 +389,97 @@ jobs:
                   return directory;
               }
 
+              private static File bundleFile(Context context, String id) throws Exception {
+                  if (id == null || !id.matches("(?i)[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}")) {
+                      throw new Exception("معرّف تنزيل غير صالح.");
+                  }
+                  return new File(root(context), id + ".bundle");
+              }
+
+              private static void deleteTrack(Context context, String id) {
+                  if (id == null || !id.matches("(?i)[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}")) return;
+                  try {
+                      File directory = root(context);
+                      for (String suffix : new String[]{".edv", ".partial", ".json", ".json.partial"}) {
+                          new File(directory, id + suffix).delete();
+                      }
+                  } catch (Exception ignored) {}
+              }
+
+              public static void cleanupExpired(Context context) {
+                  try {
+                      File directory = root(context);
+                      long now = System.currentTimeMillis();
+                      File[] bundles = directory.listFiles((dir, name) -> name.endsWith(".bundle"));
+                      if (bundles != null) for (File file : bundles) {
+                          try {
+                              JSONObject item = readMetadata(file);
+                              long expiresAt = item.optLong("expiresAt", item.optLong("createdAt", 0L) + 30L * 24L * 60L * 60L * 1000L);
+                              if (expiresAt <= now) delete(context, item.optString("id"), item.optString("userId"));
+                          } catch (Exception invalid) { file.delete(); }
+                      }
+                      File[] metadata = directory.listFiles((dir, name) -> name.endsWith(".json"));
+                      if (metadata != null) for (File file : metadata) {
+                          try {
+                              JSONObject item = readMetadata(file);
+                              if (item.optString("bundleId").length() > 0) continue;
+                              long expiresAt = item.optLong("createdAt", 0L) + 30L * 24L * 60L * 60L * 1000L;
+                              if (expiresAt <= now) deleteTrack(context, item.optString("id"));
+                          } catch (Exception ignored) {}
+                      }
+                  } catch (Exception ignored) {}
+              }
+
+              public static JSONObject findByVideoId(Context context, String userId, String videoId) throws Exception {
+                  for (JSONObject item : list(context, userId)) {
+                      if (videoId.equals(item.optString("videoId"))) return item;
+                  }
+                  return null;
+              }
+
+              public static void rememberAccount(Context context, String userId) throws Exception {
+                  if (userId == null || !userId.matches("(?i)[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}")) throw new Exception("هوية حساب غير صالحة.");
+                  Cipher cipher = Cipher.getInstance("AES/GCM/NoPadding");
+                  cipher.init(Cipher.ENCRYPT_MODE, encryptionKey());
+                  cipher.updateAAD("EDALL_OFFLINE_ACCOUNT_V1".getBytes(StandardCharsets.UTF_8));
+                  byte[] encrypted = cipher.doFinal(userId.getBytes(StandardCharsets.UTF_8));
+                  File directory = root(context);
+                  File temporary = new File(directory, "last-account.bin.partial");
+                  File target = new File(directory, "last-account.bin");
+                  try (FileOutputStream output = new FileOutputStream(temporary)) {
+                      output.write(cipher.getIV());
+                      output.write(encrypted);
+                      output.getFD().sync();
+                  }
+                  if (!temporary.renameTo(target)) {
+                      temporary.delete();
+                      throw new Exception("تعذر حفظ هوية الحساب لهذا الجهاز.");
+                  }
+                  Arrays.fill(encrypted, (byte) 0);
+              }
+
+              public static String getRememberedAccount(Context context) {
+                  try {
+                      File file = new File(root(context), "last-account.bin");
+                      if (!file.isFile()) return null;
+                      try (FileInputStream input = new FileInputStream(file);
+                           ByteArrayOutputStream bytes = new ByteArrayOutputStream()) {
+                          byte[] buffer = new byte[256];
+                          int count;
+                          while ((count = input.read(buffer)) != -1) bytes.write(buffer, 0, count);
+                          byte[] saved = bytes.toByteArray();
+                          if (saved.length <= IV_LENGTH + TAG_LENGTH) return null;
+                          byte[] iv = Arrays.copyOfRange(saved, 0, IV_LENGTH);
+                          byte[] encrypted = Arrays.copyOfRange(saved, IV_LENGTH, saved.length);
+                          Cipher cipher = Cipher.getInstance("AES/GCM/NoPadding");
+                          cipher.init(Cipher.DECRYPT_MODE, encryptionKey(), new GCMParameterSpec(TAG_BITS, iv));
+                          cipher.updateAAD("EDALL_OFFLINE_ACCOUNT_V1".getBytes(StandardCharsets.UTF_8));
+                          String userId = new String(cipher.doFinal(encrypted), StandardCharsets.UTF_8);
+                          return userId.matches("(?i)[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}") ? userId : null;
+                      }
+                  } catch (Exception ignored) { return null; }
+              }
+
               private static SecretKey encryptionKey() throws Exception {
                   KeyStore store = KeyStore.getInstance("AndroidKeyStore");
                   store.load(null);
@@ -429,13 +520,174 @@ jobs:
                   return total;
               }
 
-              public static JSONObject download(
+              private static long estimateContentLength(String streamUrl) {
+                  try {
+                      Request head = new Request.Builder().url(streamUrl).head()
+                          .header("User-Agent", "Mozilla/5.0 (Linux; Android 14; Mobile) AppleWebKit/537.36 Chrome/128.0.0.0 Mobile Safari/537.36")
+                          .build();
+                      try (Response response = HTTP.newCall(head).execute()) {
+                          if (response.isSuccessful() && response.header("Content-Length") != null) {
+                              long length = Long.parseLong(response.header("Content-Length"));
+                              if (length > 0) return length;
+                          }
+                      }
+                  } catch (Exception ignored) {}
+                  try {
+                      Request range = new Request.Builder().url(streamUrl).get()
+                          .header("Range", "bytes=0-0")
+                          .header("User-Agent", "Mozilla/5.0 (Linux; Android 14; Mobile) AppleWebKit/537.36 Chrome/128.0.0.0 Mobile Safari/537.36")
+                          .build();
+                      try (Response response = HTTP.newCall(range).execute()) {
+                          String contentRange = response.header("Content-Range", "");
+                          java.util.regex.Matcher matcher =
+                              java.util.regex.Pattern.compile("^bytes\\s+0-0/(\\d+)$", java.util.regex.Pattern.CASE_INSENSITIVE)
+                                  .matcher(contentRange);
+                          if (response.isSuccessful() && matcher.matches()) return Long.parseLong(matcher.group(1));
+                      }
+                  } catch (Exception ignored) {}
+                  return -1L;
+              }
+
+              public static JSONObject inspectDownloadSpace(Context context, String videoUrl, String audioUrl) throws Exception {
+                  File directory = root(context);
+                  StatFs stats = new StatFs(directory.getAbsolutePath());
+                  long available = stats.getAvailableBytes();
+                  long videoBytes = estimateContentLength(videoUrl);
+                  long audioBytes = estimateContentLength(audioUrl);
+                  long estimate = (videoBytes > 0 ? videoBytes : 0L) + (audioBytes > 0 ? audioBytes : 0L);
+                  long required = estimate > 0
+                      ? (long) Math.ceil(estimate * 1.15d) + 64L * 1024L * 1024L
+                      : 512L * 1024L * 1024L;
+                  if (videoBytes > MAX_DOWNLOAD_BYTES || audioBytes > MAX_DOWNLOAD_BYTES) {
+                      throw new Exception("حجم أحد مساري الفيديو أو الصوت يتجاوز حد التنزيل البالغ 2 جيجابايت.");
+                  }
+                  if (available < required) {
+                      throw new Exception(
+                          "مساحة التخزين غير كافية لهذا التنزيل. المساحة المتاحة: " +
+                          String.format(java.util.Locale.ROOT, "%.2f", available / (1024d * 1024d * 1024d)) +
+                          " GB، والمساحة المطلوبة المقدرة مع هامش أمان: " +
+                          String.format(java.util.Locale.ROOT, "%.2f", required / (1024d * 1024d * 1024d)) +
+                          " GB. احذف بعض الملفات أو اختر جودة أقل ثم أعد المحاولة."
+                      );
+                  }
+                  JSONObject result = new JSONObject();
+                  result.put("availableBytes", available);
+                  result.put("estimatedBytes", estimate > 0 ? estimate : JSONObject.NULL);
+                  result.put("requiredBytes", required);
+                  result.put("sizeKnown", estimate > 0);
+                  return result;
+              }
+
+              public static JSONObject downloadBundle(
                   Context context,
                   String userId,
                   String videoId,
                   String title,
                   int height,
-                  String streamUrl
+                  String videoUrl,
+                  String audioUrl
+              ) throws Exception {
+                  if (userId == null || !userId.matches("(?i)[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}")) {
+                      throw new Exception("تعذر ربط الفيديو بالحساب الحالي.");
+                  }
+                  if (videoId == null || !videoId.matches("[A-Za-z0-9_-]{11}")) {
+                      throw new Exception("معرّف فيديو غير صالح.");
+                  }
+                  if (audioUrl == null || audioUrl.trim().isEmpty()) {
+                      throw new Exception("لم يتم العثور على مسار صوت مستقل لهذا الفيديو.");
+                  }
+                  inspectDownloadSpace(context, videoUrl, audioUrl);
+                  String bundleId = UUID.randomUUID().toString();
+                  JSONObject videoTrack = null;
+                  JSONObject audioTrack = null;
+                  try {
+                      videoTrack = downloadTrack(context, userId, videoId, title, height, videoUrl, "video", bundleId);
+                      audioTrack = downloadTrack(context, userId, videoId, title, height, audioUrl, "audio", bundleId);
+                      long now = System.currentTimeMillis();
+                      JSONObject bundle = new JSONObject();
+                      bundle.put("id", bundleId);
+                      bundle.put("userId", userId);
+                      bundle.put("videoId", videoId);
+                      bundle.put("title", title == null || title.trim().isEmpty() ? "ED-ALL video" : title.trim());
+                      bundle.put("height", height);
+                      bundle.put("videoTrackId", videoTrack.getString("id"));
+                      bundle.put("audioTrackId", audioTrack.getString("id"));
+                      bundle.put("sizeBytes", videoTrack.optLong("sizeBytes", 0L) + audioTrack.optLong("sizeBytes", 0L));
+                      bundle.put("createdAt", now);
+                      bundle.put("expiresAt", now + 30L * 24L * 60L * 60L * 1000L);
+                      bundle.put("hasSeparateAudio", true);
+                      bundle.put("format", "dual-track-v1");
+                      File directory = root(context);
+                      File target = new File(directory, bundleId + ".bundle");
+                      File temporary = new File(directory, bundleId + ".bundle.partial");
+                      try (FileOutputStream output = new FileOutputStream(temporary)) {
+                          output.write(bundle.toString().getBytes(StandardCharsets.UTF_8));
+                          output.getFD().sync();
+                      }
+                      if (!temporary.renameTo(target)) throw new Exception("تعذر حفظ بيانات التنزيل.");
+                      rememberAccount(context, userId);
+                      return bundle;
+                  } catch (Exception error) {
+                      if (videoTrack != null) deleteTrack(context, videoTrack.optString("id"));
+                      if (audioTrack != null) deleteTrack(context, audioTrack.optString("id"));
+                      new File(root(context), bundleId + ".bundle").delete();
+                      new File(root(context), bundleId + ".bundle.partial").delete();
+                      throw error;
+                  }
+              }
+
+              public static void rememberAccount(Context context, String userId) throws Exception {
+                  if (userId == null || !userId.matches("(?i)[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}")) throw new Exception("هوية حساب غير صالحة.");
+                  Cipher cipher = Cipher.getInstance("AES/GCM/NoPadding");
+                  cipher.init(Cipher.ENCRYPT_MODE, encryptionKey());
+                  cipher.updateAAD("EDALL_OFFLINE_ACCOUNT_V1".getBytes(StandardCharsets.UTF_8));
+                  byte[] encrypted = cipher.doFinal(userId.getBytes(StandardCharsets.UTF_8));
+                  File directory = root(context);
+                  File temporary = new File(directory, "last-account.bin.partial");
+                  File target = new File(directory, "last-account.bin");
+                  try (FileOutputStream output = new FileOutputStream(temporary)) {
+                      output.write(cipher.getIV());
+                      output.write(encrypted);
+                      output.getFD().sync();
+                  }
+                  if (!temporary.renameTo(target)) {
+                      temporary.delete();
+                      throw new Exception("تعذر حفظ هوية الحساب لهذا الجهاز.");
+                  }
+                  Arrays.fill(encrypted, (byte) 0);
+              }
+
+              public static String getRememberedAccount(Context context) {
+                  try {
+                      File file = new File(root(context), "last-account.bin");
+                      if (!file.isFile()) return null;
+                      try (FileInputStream input = new FileInputStream(file);
+                           ByteArrayOutputStream bytes = new ByteArrayOutputStream()) {
+                          byte[] buffer = new byte[256];
+                          int count;
+                          while ((count = input.read(buffer)) != -1) bytes.write(buffer, 0, count);
+                          byte[] saved = bytes.toByteArray();
+                          if (saved.length <= IV_LENGTH + TAG_LENGTH) return null;
+                          byte[] iv = Arrays.copyOfRange(saved, 0, IV_LENGTH);
+                          byte[] encrypted = Arrays.copyOfRange(saved, IV_LENGTH, saved.length);
+                          Cipher cipher = Cipher.getInstance("AES/GCM/NoPadding");
+                          cipher.init(Cipher.DECRYPT_MODE, encryptionKey(), new GCMParameterSpec(TAG_BITS, iv));
+                          cipher.updateAAD("EDALL_OFFLINE_ACCOUNT_V1".getBytes(StandardCharsets.UTF_8));
+                          String userId = new String(cipher.doFinal(encrypted), StandardCharsets.UTF_8);
+                          return userId.matches("(?i)[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}") ? userId : null;
+                      }
+                  } catch (Exception ignored) { return null; }
+              }
+
+              private static JSONObject downloadTrack(
+                  Context context,
+                  String userId,
+                  String videoId,
+                  String title,
+                  int height,
+                  String streamUrl,
+                  String trackRole,
+                  String bundleId
               ) throws Exception {
                   if (userId == null || !userId.matches("(?i)[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}")) {
                       throw new Exception("تعذر ربط الفيديو بالحساب الحالي.");
@@ -556,6 +808,8 @@ jobs:
                       metadata.put("sizeBytes", written);
                       metadata.put("createdAt", System.currentTimeMillis());
                       metadata.put("format", "video-chunked-v2");
+                      metadata.put("trackRole", trackRole == null ? "video" : trackRole);
+                      metadata.put("bundleId", bundleId == null ? "" : bundleId);
                       try (FileOutputStream out = new FileOutputStream(metadataTemp)) {
                           out.write(metadata.toString().getBytes(StandardCharsets.UTF_8));
                           out.getFD().sync();
@@ -575,6 +829,10 @@ jobs:
                   }
               }
 
+              public static JSONObject download(Context context, String userId, String videoId, String title, int height, String streamUrl) throws Exception {
+                  return downloadTrack(context, userId, videoId, title, height, streamUrl, "video", "");
+              }
+
               private static JSONObject readMetadata(File metadataFile) throws Exception {
                   try (FileInputStream input = new FileInputStream(metadataFile);
                        ByteArrayOutputStream bytes = new ByteArrayOutputStream()) {
@@ -589,43 +847,74 @@ jobs:
                   if (userId == null || !userId.matches("(?i)[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}")) {
                       throw new Exception("تعذر التحقق من الحساب الحالي.");
                   }
+                  cleanupExpired(context);
                   File directory = root(context);
-                  File[] files = directory.listFiles((dir, name) -> name.endsWith(".json"));
                   List<JSONObject> items = new ArrayList<>();
-                  if (files == null) return items;
-                  for (File file : files) {
+                  File[] bundles = directory.listFiles((dir, name) -> name.endsWith(".bundle"));
+                  if (bundles != null) for (File file : bundles) {
                       try {
                           JSONObject item = readMetadata(file);
                           if (userId.equals(item.optString("userId"))) items.add(item);
-                      } catch (Exception invalid) {
-                          // Invalid metadata is ignored; the encrypted payload is never opened.
-                      }
+                      } catch (Exception invalid) { file.delete(); }
                   }
-                  Collections.sort(items, (a, b) -> Long.compare(
-                      b.optLong("createdAt", 0), a.optLong("createdAt", 0)));
+                  // Legacy single-track downloads remain visible; new dual-track files appear as one bundle.
+                  File[] files = directory.listFiles((dir, name) -> name.endsWith(".json"));
+                  if (files != null) for (File file : files) {
+                      try {
+                          JSONObject item = readMetadata(file);
+                          if (!userId.equals(item.optString("userId")) || item.optString("bundleId").length() > 0) continue;
+                          long expiresAt = item.optLong("expiresAt", item.optLong("createdAt", 0L) + 30L * 24L * 60L * 60L * 1000L);
+                          if (expiresAt <= System.currentTimeMillis()) {
+                              deleteTrack(context, item.optString("id"));
+                              continue;
+                          }
+                          item.put("hasSeparateAudio", false);
+                          items.add(item);
+                      } catch (Exception invalid) {}
+                  }
+                  Collections.sort(items, (a, b) -> Long.compare(b.optLong("createdAt", 0), a.optLong("createdAt", 0)));
                   return items;
               }
 
-              public static EncryptedMediaDataSource openEncryptedMedia(
-                  Context context,
-                  String id,
-                  String userId
-              ) throws Exception {
+              public static EncryptedMediaDataSource openEncryptedMedia(Context context, String id, String userId) throws Exception {
+                  File bundle = bundleFile(context, id);
+                  if (bundle.isFile()) {
+                      JSONObject item = readMetadata(bundle);
+                      if (!userId.equals(item.optString("userId"))) throw new Exception("هذا الفيديو محفوظ لحساب آخر على الجهاز.");
+                      long expiry = item.optLong("expiresAt", item.optLong("createdAt", 0L) + 30L * 24L * 60L * 60L * 1000L);
+                      if (expiry <= System.currentTimeMillis()) {
+                          delete(context, id, userId);
+                          throw new Exception("انتهت مدة الاحتفاظ بهذا التنزيل (30 يومًا).");
+                      }
+                      return openEncryptedTrack(context, item.getString("videoTrackId"), userId);
+                  }
+                  return openEncryptedTrack(context, id, userId);
+              }
+
+              public static EncryptedMediaDataSource openEncryptedAudio(Context context, String bundleId, String userId) throws Exception {
+                  File bundle = bundleFile(context, bundleId);
+                  if (!bundle.isFile()) throw new Exception("لا يوجد مسار صوت منفصل لهذا التنزيل.");
+                  JSONObject item = readMetadata(bundle);
+                  if (!userId.equals(item.optString("userId"))) throw new Exception("هذا الفيديو محفوظ لحساب آخر على الجهاز.");
+                  long expiry = item.optLong("expiresAt", item.optLong("createdAt", 0L) + 30L * 24L * 60L * 60L * 1000L);
+                  if (expiry <= System.currentTimeMillis()) {
+                      delete(context, bundleId, userId);
+                      throw new Exception("انتهت مدة الاحتفاظ بهذا التنزيل (30 يومًا).");
+                  }
+                  return openEncryptedTrack(context, item.getString("audioTrackId"), userId);
+              }
+
+              private static EncryptedMediaDataSource openEncryptedTrack(Context context, String id, String userId) throws Exception {
                   if (id == null || !id.matches("(?i)[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}") ||
                       userId == null || !userId.matches("(?i)[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}")) {
-                      throw new Exception("Invalid offline video identifier.");
+                      throw new Exception("Invalid offline media identifier.");
                   }
                   File directory = root(context);
                   File encryptedFile = new File(directory, id + ".edv");
                   File metadataFile = new File(directory, id + ".json");
-                  if (!encryptedFile.isFile() || !metadataFile.isFile()) {
-                      throw new Exception("This offline video is no longer available.");
-                  }
-
+                  if (!encryptedFile.isFile() || !metadataFile.isFile()) throw new Exception("This offline media track is no longer available.");
                   JSONObject metadata = readMetadata(metadataFile);
-                  if (!userId.equals(metadata.optString("userId"))) {
-                      throw new Exception("هذا الفيديو محفوظ لحساب آخر على الجهاز.");
-                  }
+                  if (!userId.equals(metadata.optString("userId"))) throw new Exception("هذا الفيديو محفوظ لحساب آخر على الجهاز.");
                   if (!"video-chunked-v2".equals(metadata.optString("format"))) {
                       throw new Exception("هذا الفيديو محفوظ بصيغة قديمة. احذفه وأعد تنزيله لتشغيله بأمان.");
                   }
@@ -788,22 +1077,28 @@ jobs:
               public static boolean delete(Context context, String id, String userId) throws Exception {
                   if (id == null || !id.matches("(?i)[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}") ||
                       userId == null || !userId.matches("(?i)[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}")) return false;
-                  File directory = root(context);
-                  File media = new File(directory, id + ".edv");
-                  File metadata = new File(directory, id + ".json");
+                  File bundle = bundleFile(context, id);
+                  if (bundle.isFile()) {
+                      JSONObject item = readMetadata(bundle);
+                      if (!userId.equals(item.optString("userId"))) return false;
+                      deleteTrack(context, item.optString("videoTrackId"));
+                      deleteTrack(context, item.optString("audioTrackId"));
+                      new File(root(context), id + ".bundle.partial").delete();
+                      return bundle.delete();
+                  }
+                  File metadata = new File(root(context), id + ".json");
                   if (!metadata.isFile()) return false;
                   JSONObject item = readMetadata(metadata);
                   if (!userId.equals(item.optString("userId"))) return false;
-                  boolean a = !media.exists() || media.delete();
-                  boolean b = metadata.delete();
-                  return a && b;
+                  deleteTrack(context, id);
+                  return true;
               }
 
               public static void cleanupPlaybackCache(Context context) {
-                  // Remove plaintext cache files created by older app builds on a previous launch.
-                  File[] files = context.getCacheDir().listFiles((dir, name) ->
-                      name.startsWith("edall-offline-playback-"));
+                  // Remove legacy plaintext caches and expired encrypted downloads.
+                  File[] files = context.getCacheDir().listFiles((dir, name) -> name.startsWith("edall-offline-playback-"));
                   if (files != null) for (File file : files) file.delete();
+                  cleanupExpired(context);
               }
           }
 
