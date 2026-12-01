@@ -27,7 +27,7 @@ jobs:
           $ErrorActionPreference = 'Stop'
           foreach ($file in @(
             'electron\main.cjs','electron\preload.cjs','electron\offline-library.cjs',
-            'electron\offline-vault.cjs','electron\safe-storage-adapter.cjs','electron\offline.js'
+            'electron\offline-vault.cjs','electron\safe-storage-adapter.cjs','electron\offline.js','electron\offline-start.js'
           )) {
             node --check $file
             if ($LASTEXITCODE -ne 0) { throw "JavaScript syntax validation failed: $file" }
