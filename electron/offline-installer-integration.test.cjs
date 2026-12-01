@@ -69,7 +69,7 @@ test('preload exposes bounded download, account-sync and local library operation
 test('installer copies all runtime modules and requires explicit release confirmation', () => {
   for (const file of [
     'main.cjs','preload.cjs','offline-library.cjs','offline-vault.cjs',
-    'safe-storage-adapter.cjs','offline.html','offline.js'
+    'safe-storage-adapter.cjs','offline.html','offline.js','offline-start.html','offline-start.js'
   ]) assert.ok(workflow.includes(`'${file}'`), `installer source list is missing ${file}`);
   assert.ok(workflow.includes('confirm_build'));
   assert.ok(publishWorkflow.includes('confirm_public_release'));
