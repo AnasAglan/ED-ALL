@@ -214,7 +214,7 @@ async function estimateRemoteSize(reference) {
       bypassCustomProtocolHandlers: true
     });
     const range = probe.headers.get('content-range') || '';
-    const total = Number((range.match(/\\/(\\d+)$/) || [])[1]);
+    const total = Number((range.match(/\/(\d+)$/) || [])[1]);
     if (probe.body) await probe.body.cancel().catch(() => {});
     if (probe.ok && Number.isFinite(total) && total > 0) return total;
   } catch (_) {}
