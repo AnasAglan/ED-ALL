@@ -9,9 +9,13 @@
   const nowPlaying = document.getElementById('nowPlaying');
   const refreshButton = document.getElementById('refresh');
   const backButton = document.getElementById('back');
+  const speed = document.getElementById('speed');
+  const count = document.getElementById('count');
+  const quality = document.getElementById('quality');
 
   let selected = null;
   let separateAudio = false;
+  let syncTimer = null;
 
   const say = message => { status.textContent = String(message || ''); };
   const formatSize = value => {
@@ -20,6 +24,8 @@
     return (bytes / (1024 * 1024)).toFixed(1) + ' MB';
   };
   const stopPlayback = () => {
+    if (syncTimer) clearInterval(syncTimer);
+    syncTimer = null;
     video.pause();
     audio.pause();
     video.removeAttribute('src');
@@ -29,10 +35,17 @@
     separateAudio = false;
   };
 
+  const applyPlaybackSpeed = () => {
+    const rate = Math.max(0.5, Math.min(2, Number(speed && speed.value) || 1));
+    video.playbackRate = rate;
+    audio.playbackRate = rate;
+  };
+
   async function play(entry) {
     stopPlayback();
     selected = entry;
-    nowPlaying.textContent = entry.title + ' — ' + entry.height + 'p';
+    nowPlaying.textContent = entry.title || 'درس محفوظ';
+    if (quality) quality.textContent = 'الجودة: ' + String(entry.height || '—') + 'p';
     video.src = 'edmedia://offline-v/' + encodeURIComponent(entry.id);
     video.load();
     if (entry.hasSeparateAudio) {
@@ -40,9 +53,26 @@
       audio.load();
       separateAudio = true;
     }
-    say('يتم فتح الملف المشفّر والتحقق من سلامة أجزاء الفيديو...');
-    video.play().then(() => say('يعمل الدرس من التخزين المشفّر على هذا الجهاز.'))
-      .catch(() => say('اضغط تشغيل لبدء الدرس أو تحقق من سلامة الملف.'));
+    applyPlaybackSpeed();
+    say('يتم فتح مساري الصورة والصوت المشفّرين والتحقق منهما...');
+    video.play().then(() => {
+      if (separateAudio) {
+        audio.currentTime = video.currentTime;
+        audio.playbackRate = video.playbackRate;
+        audio.play().catch(() => {
+          video.pause();
+          say('تعذر بدء تشغيل مسار الصوت المشفّر. أعد فتح الدرس.');
+        });
+      }
+      if (separateAudio && !syncTimer) {
+        syncTimer = setInterval(() => {
+          if (video.paused || audio.paused) return;
+          const drift = audio.currentTime - video.currentTime;
+          if (Math.abs(drift) > 0.18) audio.currentTime = video.currentTime;
+        }, 400);
+      }
+      say('يعمل الدرس من ملفات مشفّرة على هذا الجهاز.');
+    }).catch(() => say('اضغط تشغيل لبدء الدرس أو تحقق من سلامة التنزيل.'));
   }
 
   function render(items) {
@@ -57,17 +87,19 @@
 
     for (const entry of items) {
       const card = document.createElement('article');
-      card.className = 'item';
+      card.className = 'item' + (selected && selected.id === entry.id ? ' selected' : '');
       const title = document.createElement('h3');
       title.textContent = entry.title || 'درس محفوظ';
       const meta = document.createElement('div');
       meta.className = 'meta';
       const date = entry.createdAt ? new Date(entry.createdAt).toLocaleString() : '';
+      const expiresAt = entry.expiresAt ? new Date(entry.expiresAt).toLocaleDateString() : '';
       meta.textContent = [
         String(entry.height || '') + 'p',
         formatSize(entry.sizeBytes),
-        date,
-        entry.hasSeparateAudio ? 'مسار صوت منفصل مشفّر' : 'صوت مدمج'
+        date ? 'تاريخ التنزيل ' + date : '',
+        expiresAt ? 'ينتهي ' + expiresAt : 'تنتهي الصلاحية بعد 30 يومًا',
+        entry.hasSeparateAudio ? 'صورة وصوت منفصلان ومشفّران' : 'مسار فيديو محفوظ'
       ].filter(Boolean).join(' • ');
 
       const controls = document.createElement('div');
@@ -113,7 +145,8 @@
     try {
       const items = await bridge.listOfflineDownloads();
       render(Array.isArray(items) ? items : []);
-      if (!items || !items.length) say('التنزيلات المشفّرة تظهر هنا بعد حفظها من مشغل الكمبيوتر.');
+      if (count) count.textContent = (Array.isArray(items) ? items.length : 0) + ' تنزيل';
+      if (!items || !items.length) say('لا توجد تنزيلات محفوظة بعد. احفظ درسًا من مشغّل المنصة ليظهر هنا.');
     } catch (error) {
       render([]);
       say(error && error.message ? error.message : 'تعذر قراءة مكتبة التنزيلات.');
@@ -146,9 +179,9 @@
       audio.currentTime = video.currentTime;
     }
   });
-  video.addEventListener('ratechange', () => { audio.playbackRate = video.playbackRate; });
+  video.addEventListener('ratechange', () => { audio.playbackRate = video.playbackRate; if (speed) speed.value = String(video.playbackRate); });
   video.addEventListener('volumechange', () => { audio.volume = video.volume; audio.muted = video.muted; });
-  video.addEventListener('ended', () => audio.pause());
+  video.addEventListener('ended', () => { audio.pause(); if (syncTimer) clearInterval(syncTimer); syncTimer = null; });
   video.addEventListener('error', () => say('تعذر قراءة الملف المشفّر؛ قد يكون الملف ناقصاً أو تالفاً.'));
   audio.addEventListener('error', () => {
     if (separateAudio) {
@@ -157,6 +190,7 @@
     }
   });
 
+  if (speed) speed.addEventListener('change', applyPlaybackSpeed);
   refreshButton.addEventListener('click', refresh);
   backButton.addEventListener('click', async () => {
     backButton.disabled = true;
