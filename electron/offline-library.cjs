@@ -156,6 +156,7 @@ class OfflineLibrary {
         videoId: String(videoId),
         height: Number(height),
         createdAt: new Date().toISOString(),
+        expiresAt: new Date(Date.now() + 30 * 24 * 60 * 60 * 1000).toISOString(),
         video: videoDescriptor,
         audio: audioDescriptor
       };
@@ -181,13 +182,48 @@ class OfflineLibrary {
       videoId: manifest.videoId,
       height: manifest.height,
       createdAt: manifest.createdAt,
+      expiresAt: manifest.expiresAt || new Date(Date.parse(manifest.createdAt) + 30 * 24 * 60 * 60 * 1000).toISOString(),
       hasSeparateAudio: !!manifest.audio,
       sizeBytes: manifest.video.totalBytes + (manifest.audio ? manifest.audio.totalBytes : 0)
     };
   }
 
+  async purgeExpired(now = Date.now()) {
+    await fs.mkdir(this.directory, { recursive: true });
+    const names = await fs.readdir(this.directory);
+    let removed = 0;
+    for (const name of names) {
+      if (!name.endsWith('.manifest')) continue;
+      const id = name.slice(0, -'.manifest'.length);
+      if (!UUID_PATTERN.test(id)) continue;
+      try {
+        const manifest = await this.readManifest(id);
+        const createdAt = Date.parse(manifest.createdAt);
+        const expiresAt = Date.parse(manifest.expiresAt || '');
+        const expiry = Number.isFinite(expiresAt)
+          ? expiresAt
+          : (Number.isFinite(createdAt) ? createdAt + 30 * 24 * 60 * 60 * 1000 : 0);
+        if (expiry <= Number(now)) {
+          await this.remove(id, manifest.userId);
+          removed++;
+        }
+      } catch {
+        // Corrupt manifests are left untouched; they are not exposed in the library.
+      }
+    }
+    return removed;
+  }
+
+  async findByVideoId(userId, videoId) {
+    if (!UUID_PATTERN.test(String(userId || ''))) throw new Error('A valid ED-ALL account is required.');
+    if (!/^[a-zA-Z0-9_-]{11}$/.test(String(videoId || ''))) throw new Error('Invalid video reference.');
+    const entries = await this.list(userId);
+    return entries.find(entry => entry.videoId === videoId) || null;
+  }
+
   async list(userId) {
     if (!UUID_PATTERN.test(String(userId || ''))) throw new Error('A valid ED-ALL account is required.');
+    await this.purgeExpired();
     await fs.mkdir(this.directory, { recursive: true });
     const names = await fs.readdir(this.directory);
     const entries = [];
@@ -225,6 +261,14 @@ class OfflineLibrary {
     if (!['video', 'audio'].includes(role)) throw new Error('Invalid offline media type.');
     const manifest = await this.readManifest(id);
     if (manifest.userId !== userId) throw new Error('This offline item belongs to another ED-ALL account.');
+    const expiresAt = Date.parse(manifest.expiresAt || '');
+    const createdAt = Date.parse(manifest.createdAt || '');
+    const expiry = Number.isFinite(expiresAt) ? expiresAt :
+      (Number.isFinite(createdAt) ? createdAt + 30 * 24 * 60 * 60 * 1000 : 0);
+    if (expiry <= Date.now()) {
+      await this.remove(id, userId);
+      throw new Error('انتهت مدة الاحتفاظ بهذا التنزيل (30 يومًا). أعد تنزيله أثناء الاتصال بالإنترنت.');
+    }
     const descriptor = role === 'video' ? manifest.video : manifest.audio;
     if (!descriptor) throw new Error('This offline download has no separate audio track.');
     return createEncryptedMediaResponse({
