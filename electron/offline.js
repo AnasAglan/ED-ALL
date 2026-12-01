@@ -55,15 +55,17 @@
     }
     applyPlaybackSpeed();
     say('يتم فتح مساري الصورة والصوت المشفّرين والتحقق منهما...');
-    video.play().then(() => {
-      if (separateAudio) {
-        audio.currentTime = video.currentTime;
-        audio.playbackRate = video.playbackRate;
-        audio.play().catch(() => {
-          video.pause();
-          say('تعذر بدء تشغيل مسار الصوت المشفّر. أعد فتح الدرس.');
-        });
-      }
+    // Call both play() methods in the same user gesture. Starting audio only
+    // from the video promise callback can lose the browser's media activation.
+    const startPromises = [video.play()];
+    if (separateAudio) {
+      audio.currentTime = video.currentTime;
+      audio.playbackRate = video.playbackRate;
+      audio.volume = video.volume;
+      audio.muted = video.muted;
+      startPromises.push(audio.play());
+    }
+    Promise.all(startPromises).then(() => {
       if (separateAudio && !syncTimer) {
         syncTimer = setInterval(() => {
           if (video.paused || audio.paused) return;
@@ -71,8 +73,12 @@
           if (Math.abs(drift) > 0.18) audio.currentTime = video.currentTime;
         }, 400);
       }
-      say('يعمل الدرس من ملفات مشفّرة على هذا الجهاز.');
-    }).catch(() => say('اضغط تشغيل لبدء الدرس أو تحقق من سلامة التنزيل.'));
+      say('يعمل الدرس من مساري الصوت والصورة المشفّرين.');
+    }).catch(() => {
+      video.pause();
+      audio.pause();
+      say('تعذر بدء مساري الصوت والصورة معًا. تحقق من سلامة التنزيل ثم أعد المحاولة.');
+    });
   }
 
   function render(items) {
@@ -156,7 +162,9 @@
   }
 
   video.addEventListener('playing', () => {
-    if (!separateAudio) return;
+    // A fallback for resume/recovery only; normal playback starts both tracks
+    // together from play(entry) to retain the user's media gesture.
+    if (!separateAudio || !audio.paused) return;
     audio.currentTime = video.currentTime;
     audio.playbackRate = video.playbackRate;
     audio.volume = video.volume;
