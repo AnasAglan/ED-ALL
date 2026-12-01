@@ -109,7 +109,7 @@ test('Windows installer uses the version-controlled icon rather than fetching it
 
 test('Windows installer fetches its offline platform snapshot from a pinned source commit, not production Cloudflare', () => {
   assert.ok(workflow.includes('raw.githubusercontent.com/AnasAglan/edall/'));
-  assert.ok(workflow.includes('$platformCommit = "ce5a0efefcab167e46921ff1093eb40949dd6b95"'));
+  assert.ok(workflow.includes('$platformCommit = "cc207082ca5ad2ce4173fcb9e56240018248edb0"'));
   assert.ok(workflow.includes('$platformUri = "https://raw.githubusercontent.com/AnasAglan/edall/$platformCommit/public/ed_master.html"'));
   assert.equal(workflow.includes('edall.lovable.app/ed_master.html'), false);
 });
