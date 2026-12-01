@@ -135,7 +135,7 @@ jobs:
                   minSdk 24
                   targetSdk 34
                   versionCode ciVersionCode
-                  versionName "3.2.${ciRunNum}"
+                  versionName "3.3.${ciRunNum}"
 
                   testInstrumentationRunner "androidx.test.runner.AndroidJUnitRunner"
               }
