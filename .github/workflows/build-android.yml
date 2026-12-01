@@ -158,7 +158,7 @@ jobs:
               implementation 'androidx.appcompat:appcompat:1.6.1'
               implementation 'androidx.core:core:1.12.0'
               implementation 'com.squareup.okhttp3:okhttp:4.12.0'
-              implementation 'com.github.TeamNewPipe:NewPipeExtractor:v0.26.5'
+              implementation 'com.github.TeamNewPipe:NewPipeExtractor:v0.27.1'
           }
           EOF
 
@@ -217,6 +217,10 @@ jobs:
                   </activity>
                   <activity
                       android:name=".OfflinePlayerActivity"
+                      android:exported="false"
+                      android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboardHidden" />
+                  <activity
+                      android:name=".OfflineLibraryActivity"
                       android:exported="false"
                       android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboardHidden" />
               </application>
@@ -1311,6 +1315,8 @@ jobs:
           cat << 'EOF' > android-project/app/src/main/java/app/lovable/edall/WebAppInterface.java
           package app.lovable.edall;
           
+          import android.app.Activity;
+          import android.app.ProgressDialog;
           import android.content.Context;
           import android.content.Intent;
           import android.net.Uri;
@@ -1387,7 +1393,6 @@ jobs:
                           extractor.fetchPage();
           
                           String title = extractor.getName();
-                          List<VideoStream> videoStreams = extractor.getVideoStreams();
                           List<VideoStream> videoOnlyStreams = extractor.getVideoOnlyStreams();
                           List<AudioStream> audioStreams = extractor.getAudioStreams();
           
@@ -1401,21 +1406,15 @@ jobs:
                           }
           
                           Map<Integer, VideoStream> formatMap = new TreeMap<>(Collections.reverseOrder());
-                          for (VideoStream stream : videoStreams) {
+                          if (bestAudio == null) throw new Exception("No separate audio stream is available.");
+                          for (VideoStream stream : videoOnlyStreams) {
                               int height = stream.getHeight();
                               if (height >= 144 && (!formatMap.containsKey(height) ||
                                   stream.getBitrate() > formatMap.get(height).getBitrate())) {
                                   formatMap.put(height, stream);
                               }
                           }
-          
-                          if (bestAudio != null) {
-                              for (VideoStream stream : videoOnlyStreams) {
-                                  int height = stream.getHeight();
-                                  if (height >= 144 && !formatMap.containsKey(height)) formatMap.put(height, stream);
-                              }
-                          }
-          
+
                           if (formatMap.isEmpty()) {
                               JSONObject error = new JSONObject();
                               error.put("error", "No playable streams");
@@ -1442,7 +1441,7 @@ jobs:
                               JSONObject video = new JSONObject();
                               video.put("h", entry.getKey());
                               video.put("url", stream.getUrl());
-                              video.put("hasAudio", !stream.isVideoOnly());
+                              video.put("hasAudio", false);
                               video.put("expire", System.currentTimeMillis() + 3600000L);
                               videos.put(video);
                           }
@@ -1539,55 +1538,108 @@ jobs:
                   if (callbackId == null || !callbackId.matches("[A-Za-z0-9_:-]{1,80}") ||
                       videoId == null || !videoId.matches("[A-Za-z0-9_-]{11}") ||
                       courseId == null || !courseId.matches("(?i)[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}") ||
-                      lessonId == null || !lessonId.matches("(?i)[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}")) {
+                      lessonId == null || !lessonId.matches("(?i)[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f3}-[0-9a-f]{12}")) {
                       JSONObject error = new JSONObject();
-                      try { error.put("success", false); error.put("error", "طلب تنزيل غير صالح."); }
-                      catch (Exception ignored) {}
+                      try { error.put("success", false); error.put("error", "طلب تنزيل غير صالح."); } catch (Exception ignored) {}
                       sendOfflineResult(callbackId, error.toString());
                       return;
                   }
                   if (!downloadInProgress.compareAndSet(false, true)) {
                       JSONObject error = new JSONObject();
-                      try { error.put("success", false); error.put("error", "يوجد تنزيل آخر قيد التنفيذ."); }
-                      catch (Exception ignored) {}
+                      try { error.put("success", false); error.put("error", "يوجد تنزيل آخر قيد التنفيذ."); } catch (Exception ignored) {}
                       sendOfflineResult(callbackId, error.toString());
                       return;
                   }
-          
                   executor.execute(() -> {
                       try {
                           String authorizedUserId = authorizeOfflineDownload(supabaseUrl, publishableKey, accessToken, courseId, lessonId, videoId);
-                          if (authorizedUserId == null) {
-                              throw new Exception("هذا الفيديو غير متاح للتنزيل لهذا الحساب أو المحاضرة.");
-                          }
-          
+                          if (authorizedUserId == null) throw new Exception("هذا الفيديو غير متاح للتنزيل لهذا الحساب أو المحاضرة.");
+                          OfflineMediaStore.rememberAccount(context, authorizedUserId);
+
                           YoutubeStreamExtractor extractor = (YoutubeStreamExtractor) ServiceList.YouTube
                               .getStreamExtractor("https://www.youtube.com/watch?v=" + videoId);
                           extractor.fetchPage();
-                          List<VideoStream> muxed = extractor.getVideoStreams();
-                          if (muxed == null || muxed.isEmpty()) {
-                              throw new Exception("لا يوجد إصدار مناسب للتنزيل دون اتصال.");
+                          List<VideoStream> videoOnly = extractor.getVideoOnlyStreams();
+                          List<AudioStream> audioStreams = extractor.getAudioStreams();
+                          if (videoOnly == null || videoOnly.isEmpty() || audioStreams == null || audioStreams.isEmpty()) {
+                              throw new Exception("لا توجد مسارات منفصلة متوافقة للصورة والصوت لهذا الفيديو.");
                           }
-          
+
                           int target = Math.max(144, Math.min(2160, quality <= 0 ? 720 : quality));
-                          VideoStream selected = null;
-                          VideoStream lowest = null;
-                          for (VideoStream stream : muxed) {
+                          VideoStream selectedVideo = null;
+                          VideoStream lowestVideo = null;
+                          for (VideoStream stream : videoOnly) {
                               int height = stream.getHeight();
-                              if (height < 144 || stream.isVideoOnly() || stream.getUrl() == null) continue;
-                              if (lowest == null || height < lowest.getHeight()) lowest = stream;
-                              if (height <= target && (selected == null || height > selected.getHeight())) selected = stream;
+                              if (height < 144 || stream.getUrl() == null) continue;
+                              if (lowestVideo == null || height < lowestVideo.getHeight()) lowestVideo = stream;
+                              if (height <= target && (selectedVideo == null || height > selectedVideo.getHeight() ||
+                                  (height == selectedVideo.getHeight() && stream.getBitrate() > selectedVideo.getBitrate()))) selectedVideo = stream;
                           }
-                          if (selected == null) selected = lowest;
-                          if (selected == null) {
-                              throw new Exception("لم يعثر NewPipe على فيديو يحتوي على الصوت.");
+                          if (selectedVideo == null) selectedVideo = lowestVideo;
+                          if (selectedVideo == null) throw new Exception("لم يعثر NewPipe على مسار صورة مناسب للجودة المختارة.");
+
+                          AudioStream bestAudio = null;
+                          for (AudioStream stream : audioStreams) {
+                              if (stream.getUrl() != null &&
+                                  (bestAudio == null || stream.getAverageBitrate() > bestAudio.getAverageBitrate())) bestAudio = stream;
                           }
-          
-                          JSONObject saved = OfflineMediaStore.download(
-                              context, authorizedUserId, videoId, extractor.getName(), selected.getHeight(), selected.getUrl());
-                          saved.put("success", true);
-                          saved.put("message", "تم حفظ الفيديو مشفراً داخل التطبيق.");
-                          sendOfflineResult(callbackId, saved.toString());
+                          if (bestAudio == null) throw new Exception("لم يعثر NewPipe على مسار صوت مستقل لهذا الفيديو.");
+
+                          String videoUrl = selectedVideo.getUrl();
+                          String audioUrl = bestAudio.getUrl();
+                          JSONObject space = OfflineMediaStore.inspectDownloadSpace(context, videoUrl, audioUrl);
+                          String estimateText = space.isNull("estimatedBytes")
+                              ? "تعذر تحديد الحجم الدقيق قبل التنزيل. يوصى بتوفر نصف جيجابايت على الأقل."
+                              : "الحجم الإجمالي المقدر: " +
+                                String.format(Locale.getDefault(), "%.2f", space.optLong("estimatedBytes") / (1024d * 1024d * 1024d)) +
+                                " GB. المساحة الحرة: " +
+                                String.format(Locale.getDefault(), "%.2f", space.optLong("availableBytes") / (1024d * 1024d * 1024d)) + " GB.";
+                          final String title = extractor.getName() == null ? "ED-ALL video" : extractor.getName();
+                          final int selectedHeight = selectedVideo.getHeight();
+                          mainHandler.post(() -> {
+                              AlertDialog dialog = new AlertDialog.Builder(context)
+                                  .setTitle("تأكيد التنزيل المشفّر")
+                                  .setMessage("سيتم تنزيل الصورة والصوت في مسارين منفصلين ومشفّرين، وسيتم حذفهما تلقائيًا بعد 30 يومًا.\n\n" + estimateText + "\n\nهل تريد المتابعة؟")
+                                  .setPositiveButton("بدء التنزيل", (box, which) -> {
+                                      ProgressDialog progress = new ProgressDialog(context);
+                                      progress.setMessage("جارٍ تنزيل مساري الصورة والصوت وتشفيرهما...");
+                                      progress.setCancelable(false);
+                                      progress.show();
+                                      executor.execute(() -> {
+                                          try {
+                                              JSONObject saved = OfflineMediaStore.downloadBundle(
+                                                  context, authorizedUserId, videoId, title, selectedHeight, videoUrl, audioUrl);
+                                              saved.put("success", true);
+                                              saved.put("message", "تم حفظ الصورة والصوت في ملفين مشفّرين.");
+                                              sendOfflineResult(callbackId, saved.toString());
+                                          } catch (Exception error) {
+                                              JSONObject result = new JSONObject();
+                                              try {
+                                                  result.put("success", false);
+                                                  result.put("error", error.getMessage() == null ? "تعذر تنزيل الفيديو." : error.getMessage());
+                                              } catch (Exception ignored) {}
+                                              sendOfflineResult(callbackId, result.toString());
+                                          } finally {
+                                              downloadInProgress.set(false);
+                                              mainHandler.post(() -> { if (progress.isShowing()) progress.dismiss(); });
+                                          }
+                                      });
+                                  })
+                                  .setNegativeButton("إلغاء", (box, which) -> {
+                                      downloadInProgress.set(false);
+                                      JSONObject cancelled = new JSONObject();
+                                      try { cancelled.put("success", false); cancelled.put("error", "ألغيت عملية التنزيل."); } catch (Exception ignored) {}
+                                      sendOfflineResult(callbackId, cancelled.toString());
+                                  })
+                                  .create();
+                              dialog.setOnCancelListener(box -> {
+                                  downloadInProgress.set(false);
+                                  JSONObject cancelled = new JSONObject();
+                                  try { cancelled.put("success", false); cancelled.put("error", "ألغيت عملية التنزيل."); } catch (Exception ignored) {}
+                                  sendOfflineResult(callbackId, cancelled.toString());
+                              });
+                              dialog.show();
+                          });
                       } catch (Exception error) {
                           JSONObject result = new JSONObject();
                           try {
@@ -1595,12 +1647,11 @@ jobs:
                               result.put("error", error.getMessage() == null ? "تعذر تنزيل الفيديو." : error.getMessage());
                           } catch (Exception ignored) {}
                           sendOfflineResult(callbackId, result.toString());
-                      } finally {
                           downloadInProgress.set(false);
                       }
                   });
               }
-          
+
               private String verifySupabaseSessionUser(
                   String supabaseUrl,
                   String publishableKey,
@@ -1642,6 +1693,28 @@ jobs:
               }
 
               @JavascriptInterface
+              public void findOfflineDownload(String videoId, String callbackId) {
+                  if (callbackId == null || !callbackId.matches("[A-Za-z0-9_:-]{1,80}") ||
+                      videoId == null || !videoId.matches("[A-Za-z0-9_-]{11}")) return;
+                  executor.execute(() -> {
+                      JSONObject result = new JSONObject();
+                      try {
+                          String userId = OfflineMediaStore.getRememberedAccount(context);
+                          JSONObject found = userId == null ? null : OfflineMediaStore.findByVideoId(context, userId, videoId);
+                          result.put("found", found != null);
+                          if (found != null) {
+                              result.put("id", found.optString("id"));
+                              result.put("title", found.optString("title"));
+                              result.put("height", found.optInt("height"));
+                          }
+                      } catch (Exception ignored) {
+                          try { result.put("found", false); } catch (Exception ignoredAgain) {}
+                      }
+                      sendOfflineResult(callbackId, result.toString());
+                  });
+              }
+
+              @JavascriptInterface
               public void openOfflineLibrary(
                   final String userId,
                   final String accessToken,
@@ -1649,59 +1722,15 @@ jobs:
                   final String publishableKey
               ) {
                   if (userId == null || !userId.matches("(?i)[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}")) {
-                      mainHandler.post(() -> Toast.makeText(context, "سجّل الدخول لعرض فيديوهات هذا الحساب.", Toast.LENGTH_LONG).show());
+                      mainHandler.post(() -> Toast.makeText(context, "سجّل الدخول لعرض تنزيلات هذا الحساب.", Toast.LENGTH_LONG).show());
                       return;
                   }
                   executor.execute(() -> {
                       try {
                           String verifiedUserId = verifySupabaseSessionUser(supabaseUrl, publishableKey, accessToken);
-                          if (!verifiedUserId.equalsIgnoreCase(userId)) {
-                              throw new Exception("لا يمكن فتح مكتبة حساب مختلف عن الحساب المسجل حالياً.");
-                          }
-                          List<JSONObject> items = OfflineMediaStore.list(context, verifiedUserId);
-                          mainHandler.post(() -> {
-                              try {
-                                  if (items.isEmpty()) {
-                                      Toast.makeText(context, "لا توجد فيديوهات محفوظة بعد.", Toast.LENGTH_LONG).show();
-                                      return;
-                                  }
-                                  String[] labels = new String[items.size()];
-                                  for (int i = 0; i < items.size(); i++) {
-                                      JSONObject item = items.get(i);
-                                      labels[i] = item.optString("title", "ED-ALL video") + " — " +
-                                          item.optInt("height", 0) + "p";
-                                  }
-                                  new AlertDialog.Builder(context)
-                                      .setTitle("الفيديوهات المحفوظة")
-                                      .setItems(labels, (dialog, index) -> {
-                                          JSONObject item = items.get(index);
-                                          String id = item.optString("id");
-                                          new AlertDialog.Builder(context)
-                                              .setTitle(item.optString("title", "ED-ALL video"))
-                                              .setItems(new String[]{"تشغيل", "حذف من الجهاز"}, (inner, action) -> {
-                                                  if (action == 0) {
-                                                      Intent intent = new Intent(context, OfflinePlayerActivity.class);
-                                                      intent.putExtra("offline_video_id", id);
-                                                      intent.putExtra("offline_user_id", verifiedUserId);
-                                                      context.startActivity(intent);
-                                                  } else {
-                                                      try {
-                                                          OfflineMediaStore.delete(context, id, verifiedUserId);
-                                                          Toast.makeText(context, "تم حذف الفيديو المحفوظ.", Toast.LENGTH_SHORT).show();
-                                                      } catch (Exception error) {
-                                                          Toast.makeText(context, "تعذر حذف الفيديو.", Toast.LENGTH_LONG).show();
-                                                      }
-                                                  }
-                                              })
-                                              .setNegativeButton("إغلاق", null)
-                                              .show();
-                                      })
-                                      .setNegativeButton("إغلاق", null)
-                                      .show();
-                              } catch (Exception error) {
-                                  Toast.makeText(context, "تعذر فتح مكتبة الفيديوهات.", Toast.LENGTH_LONG).show();
-                              }
-                          });
+                          if (!verifiedUserId.equalsIgnoreCase(userId)) throw new Exception("لا يمكن فتح مكتبة حساب مختلف عن الحساب المسجل حاليًا.");
+                          OfflineMediaStore.rememberAccount(context, verifiedUserId);
+                          launchOfflineLibrary(verifiedUserId);
                       } catch (Exception error) {
                           mainHandler.post(() -> Toast.makeText(context,
                               error.getMessage() == null ? "تعذر التحقق من الحساب الحالي." : error.getMessage(),
@@ -1709,7 +1738,28 @@ jobs:
                       }
                   });
               }
-          
+
+              @JavascriptInterface
+              public void openOfflineLibraryOffline() {
+                  executor.execute(() -> {
+                      String userId = OfflineMediaStore.getRememberedAccount(context);
+                      if (userId == null) {
+                          mainHandler.post(() -> Toast.makeText(context, "سجّل الدخول مرة واحدة على الأقل لحفظ مكتبة هذا الحساب على الجهاز.", Toast.LENGTH_LONG).show());
+                          return;
+                      }
+                      launchOfflineLibrary(userId);
+                  });
+              }
+
+              private void launchOfflineLibrary(String userId) {
+                  mainHandler.post(() -> {
+                      Intent intent = new Intent(context, OfflineLibraryActivity.class);
+                      intent.putExtra("offline_user_id", userId);
+                      if (!(context instanceof Activity)) intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                      context.startActivity(intent);
+                  });
+              }
+
               private void sendOfflineResult(final String callbackId, final String jsonResult) {
                   if (callbackId == null || !callbackId.matches("[A-Za-z0-9_:-]{1,80}")) return;
                   mainHandler.post(() -> {
@@ -1779,7 +1829,7 @@ jobs:
                   "  window.edallDesktop = {" +
                   "    isDesktop: true," +
                   "    isAndroid: true," +
-                  "    version: '3.2.0'," +
+                  "    version: '3.3.0'," +
                   "    getYoutubeFormats: function(videoId, force) {" +
                   "      return new Promise(function(resolve) {" +
                   "        var cbId = 'cb_' + Date.now() + '_' + Math.random().toString(36).substr(2, 6);" +
@@ -1805,6 +1855,17 @@ jobs:
                   "          window.AndroidBridge.downloadYoutubeVideo(videoId, Number(quality)||720, courseId, lessonId, accessToken, supabaseUrl, publishableKey, cbId);" +
                   "        } else { resolve({success:false,error:'Android download bridge unavailable'}); }" +
                   "      });" +
+                  "    }," +
+                  "    findOfflineDownload: function(videoId) {" +
+                  "      return new Promise(function(resolve) {" +
+                  "        var cbId = 'off_find_' + Date.now() + '_' + Math.random().toString(36).substr(2, 6);" +
+                  "        window.__edOfflineCallbacks[cbId] = resolve;" +
+                  "        if (window.AndroidBridge && window.AndroidBridge.findOfflineDownload) window.AndroidBridge.findOfflineDownload(videoId, cbId);" +
+                  "        else resolve({found:false});" +
+                  "      });" +
+                  "    }," +
+                  "    openOfflineLibraryOffline: function() {" +
+                  "      if (window.AndroidBridge && window.AndroidBridge.openOfflineLibraryOffline) window.AndroidBridge.openOfflineLibraryOffline();" +
                   "    }," +
                   "    openOfflineLibrary: function(userId, accessToken, supabaseUrl, publishableKey) {" +
                   "      if (window.AndroidBridge && window.AndroidBridge.openOfflineLibrary) window.AndroidBridge.openOfflineLibrary(userId || '', accessToken || '', supabaseUrl || '', publishableKey || '');" +
@@ -1879,11 +1940,12 @@ jobs:
                       @Override
                       public void onReceivedError(WebView view, WebResourceRequest request, WebResourceError error) {
                           if (request.isForMainFrame()) {
-                              String offlineHtml = "<!doctype html><html lang='ar' dir='rtl'><head><meta charset='utf-8'><meta name='viewport' content='width=device-width, initial-scale=1.0'>" +
-                                  "<style>body{margin:0;height:100vh;display:flex;align-items:center;justify-content:center;background:#0f1115;color:#f2f2f2;font-family:sans-serif;text-align:center;padding:20px;box-sizing:border-box;}" +
-                                  "button{display:inline-block;padding:14px 32px;border-radius:12px;background:#2f7cf6;color:#fff;border:none;font-weight:700;font-size:1.1rem;margin-top:20px;cursor:pointer;}</style></head>" +
-                                  "<body><div><h2>تحقق من اتصالك بالإنترنت وأعد المحاولة</h2><p>Check your internet connection and retry.</p>" +
-                                  "<button onclick='window.AndroidBridge.retryLoading()'>إعادة المحاولة</button></div></body></html>";
+                              String offlineHtml = "<!doctype html><html lang='ar' dir='rtl'><head><meta charset='utf-8'><meta name='viewport' content='width=device-width,initial-scale=1'>" +
+                                  "<style>*{box-sizing:border-box}body{margin:0;min-height:100vh;display:grid;place-items:center;padding:24px;background:radial-gradient(ellipse at top right,#19395f,transparent 55%),#0b1220;color:#f2f6fc;font-family:'Segoe UI',Tahoma,sans-serif;text-align:center;}" +
+                                  ".card{width:min(100%,480px);padding:32px 24px;border:1px solid #35445a;border-radius:24px;background:#142137;box-shadow:0 20px 65px #0008}h2{font-size:24px;margin:0 0 10px}p{color:#b6c5d9;line-height:1.8;margin:0 0 18px}button{display:block;width:100%;padding:15px;margin-top:10px;border-radius:13px;background:#2563eb;color:#fff;border:1px solid #3b82f6;font-weight:700;font-size:16px;cursor:pointer}.secondary{background:#1c2d45;border-color:#52647d}</style></head>" +
+                                  "<body><div class='card'><h2>لا يوجد اتصال بالإنترنت</h2><p>تعذر الاتصال بالمنصة الآن. أعد المحاولة أو افتح الدروس التي حفظتها مسبقًا على هذا الجهاز.</p>" +
+                                  "<button onclick='window.AndroidBridge.retryLoading()'>إعادة تشغيل / محاولة الاتصال</button>" +
+                                  "<button class='secondary' onclick='window.AndroidBridge.openOfflineLibraryOffline()'>التنزيلات المحفوظة</button></div></body></html>";
                               view.loadDataWithBaseURL(null, offlineHtml, "text/html", "UTF-8", null);
                           }
                       }
