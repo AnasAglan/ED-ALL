@@ -426,7 +426,15 @@ jobs:
                       if (metadata != null) for (File file : metadata) {
                           try {
                               JSONObject item = readMetadata(file);
-                              if (item.optString("bundleId").length() > 0) continue;
+                              String bundleId = item.optString("bundleId");
+                              if (bundleId.length() > 0) {
+                                  if (!new File(directory, bundleId + ".bundle").isFile()) {
+                                      // Remove an orphaned encrypted track left if the app was
+                                      // interrupted before the video/audio bundle manifest committed.
+                                      deleteTrack(context, item.optString("id"));
+                                  }
+                                  continue;
+                              }
                               long expiresAt = item.optLong("createdAt", 0L) + 30L * 24L * 60L * 60L * 1000L;
                               if (expiresAt <= now) deleteTrack(context, item.optString("id"));
                           } catch (Exception ignored) {}
