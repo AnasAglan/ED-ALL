@@ -14,7 +14,7 @@ const streams = new Map(), jobs = new Map(), cache = new Map();
 let windowRef, toolReady, offlineLibrary, activeOfflineUserId = null, offlineAccountSyncRevision = 0;
 let cachedPlatformHtml = null, platformRefreshPromise = null, platformRefreshStartedThisRun = false;
 // Versioned cache prevents a stale cache from an older installer from overriding this build.
-const getPlatformCachePath = () => path.join(app.getPath('userData'), 'platform-v2.6.2.html');
+const getPlatformCachePath = () => path.join(app.getPath('userData'), 'platform-v2.6.3.html');
 protocol.registerSchemesAsPrivileged([{ scheme: 'edmedia', privileges: { standard: true, secure: true, stream: true, supportFetchAPI: true, corsEnabled: true } }]);
 const singleInstanceLock = app.requestSingleInstanceLock();
 if (!singleInstanceLock) {
