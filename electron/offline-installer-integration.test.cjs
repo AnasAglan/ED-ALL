@@ -24,7 +24,10 @@ test('offline download is authorized against the current ED-ALL account and exac
     "offlineLibrary.list(activeOfflineUserId)",
     "offlineLibrary.remove(id, activeOfflineUserId)"
   ]) assert.ok(main.includes(marker), `main process is missing ${marker}`);
-  assert.ok(main.indexOf("authorizeOfflineDownload({") < main.indexOf("const bundle = await extract(String(id), false)"));
+  assert.ok(main.indexOf("authorizeOfflineDownload({") < main.indexOf("const bundle = await extract(String(id), true)"));
+  assert.match(main, /acodec\s*!==\s*\x27none\x27/);
+  assert.match(main, /hasAudio:\s*false/);
+  assert.match(main, /audioFormat/);;
 });
 
 test('Production and Staging offline downloads use their isolated JWT/RLS authorization Workers', () => {
