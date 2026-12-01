@@ -1,6 +1,12 @@
 name: Build EdAll Desktop Installer v2.6.3
 run-name: Build EdAll Desktop Installer v2.6.3
 on:
+  push:
+    branches: [main]
+    paths:
+      - "electron/**"
+      - "assets/edall.ico"
+      - ".github/workflows/build-desktop.yml"
   workflow_dispatch:
     inputs:
       confirm_build:
@@ -25,7 +31,7 @@ concurrency:
 
 jobs:
   build:
-    if: ${{ github.event_name == 'pull_request' || inputs.confirm_build }}
+    if: ${{ github.event_name == 'pull_request' || github.event_name == 'push' || inputs.confirm_build }}
     runs-on: windows-latest
     permissions:
       contents: read
