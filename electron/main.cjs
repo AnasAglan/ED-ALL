@@ -39,8 +39,10 @@ const frameAllowed = raw => {
 function isOfflineUiUrl(raw) {
   try {
     const url = new URL(raw);
-    return url.protocol === 'file:' &&
-      path.resolve(fileURLToPath(url)) === path.resolve(__dirname, 'offline.html');
+    if (url.protocol !== 'file:') return false;
+    const resolved = path.resolve(fileURLToPath(url));
+    return resolved === path.resolve(__dirname, 'offline.html') ||
+      resolved === path.resolve(__dirname, 'offline-start.html');
   } catch { return false; }
 }
 function assertMainFrame(event, allowOfflineUi = false) {
@@ -542,9 +544,27 @@ if (singleInstanceLock) app.whenReady().then(async () => {
     await windowRef.loadFile(path.join(__dirname, 'offline.html'), { query: { userId } });
     return true;
   });
+  ipcMain.handle('edall:show-saved-downloads', async event => {
+    assertMainFrame(event, true);
+    if (!UUID_PATTERN.test(String(activeOfflineUserId || ''))) {
+      activeOfflineUserId = await offlineLibrary.getRememberedAccount();
+    }
+    await offlineLibrary.purgeExpired().catch(() => {});
+    await windowRef.loadFile(path.join(__dirname, 'offline.html'), {
+      query: { userId: UUID_PATTERN.test(String(activeOfflineUserId || '')) ? activeOfflineUserId : '' }
+    });
+    return true;
+  });
+  ipcMain.handle('edall:restart-app', async event => {
+    assertMainFrame(event, true);
+    app.relaunch();
+    setTimeout(() => app.exit(0), 50);
+    return true;
+  });
   ipcMain.handle('edall:return-to-platform', async event => {
     assertMainFrame(event, true);
-    await windowRef.loadURL(HOME);
+    try { await windowRef.loadURL(HOME); }
+    catch (_) { await showOffline(); }
     return true;
   });
     ipcMain.handle('edall:video-fullscreen', (event, enabled) => {
@@ -646,7 +666,8 @@ if (singleInstanceLock) app.whenReady().then(async () => {
     if (!UUID_PATTERN.test(String(activeOfflineUserId || ''))) {
       activeOfflineUserId = await offlineLibrary.getRememberedAccount();
     }
-    return windowRef.loadFile(path.join(__dirname, 'offline.html'), {
+    await offlineLibrary.purgeExpired().catch(() => {});
+    return windowRef.loadFile(path.join(__dirname, 'offline-start.html'), {
       query: { userId: UUID_PATTERN.test(String(activeOfflineUserId || '')) ? activeOfflineUserId : '' }
     });
   };
