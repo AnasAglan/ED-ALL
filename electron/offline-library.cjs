@@ -116,7 +116,11 @@ class OfflineLibrary {
       const response = await this.fetchMedia(reference);
       if (!response || response.status !== 200 || !response.body) {
         if (response && response.body) discardBody(response.body);
-        throw new Error('The media provider did not return a complete stream.');
+        const status = response && Number.isFinite(Number(response.status)) ? Number(response.status) : 0;
+        const error = new Error('The media provider did not return a complete stream.' +
+          (status ? ' (HTTP ' + status + ')' : ''));
+        if (status) error.status = status;
+        throw error;
       }
       const expectedPrefix = role === 'video' ? 'video/' : 'audio/';
       const declaredType = String(reference.mimeType || '').toLowerCase();
