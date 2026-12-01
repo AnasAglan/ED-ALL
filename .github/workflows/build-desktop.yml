@@ -86,7 +86,7 @@ jobs:
 
           # 3. Download a deterministic local fallback copy from the platform source repository.
           # Pin the exact web-source commit so an installer always records which platform snapshot it contains.
-          $platformCommit = "ce5a0efefcab167e46921ff1093eb40949dd6b95"
+          $platformCommit = "cc207082ca5ad2ce4173fcb9e56240018248edb0"
           $platformUri = "https://raw.githubusercontent.com/AnasAglan/edall/$platformCommit/public/ed_master.html"
           $platformPath = Join-Path $appRoot 'platform\ed_master.html'
           Invoke-WebRequest -Uri $platformUri -OutFile $platformPath
