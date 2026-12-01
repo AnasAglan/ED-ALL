@@ -1563,6 +1563,8 @@ jobs:
           package app.lovable.edall;
           
           import android.app.Activity;
+          import android.app.AlarmManager;
+          import android.app.PendingIntent;
           import android.app.ProgressDialog;
           import android.content.Context;
           import android.content.Intent;
@@ -1609,6 +1611,26 @@ jobs:
                       if (webView != null) {
                           webView.stopLoading();
                           webView.loadUrl("https://edall.lovable.app/ed_master.html");
+                      }
+                  });
+              }
+
+              @JavascriptInterface
+              public void restartApp() {
+                  mainHandler.post(() -> {
+                      try {
+                          Intent restart = new Intent(context, MainActivity.class);
+                          restart.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_CLEAR_TASK);
+                          PendingIntent pending = PendingIntent.getActivity(
+                              context, 9217, restart,
+                              PendingIntent.FLAG_CANCEL_CURRENT | PendingIntent.FLAG_IMMUTABLE
+                          );
+                          AlarmManager manager = (AlarmManager) context.getSystemService(Context.ALARM_SERVICE);
+                          if (manager != null) manager.set(AlarmManager.RTC, System.currentTimeMillis() + 350L, pending);
+                          if (context instanceof Activity) ((Activity) context).finishAffinity();
+                          android.os.Process.killProcess(android.os.Process.myPid());
+                      } catch (Exception error) {
+                          if (webView != null) webView.reload();
                       }
                   });
               }
@@ -2191,7 +2213,7 @@ jobs:
                                   "<style>*{box-sizing:border-box}body{margin:0;min-height:100vh;display:grid;place-items:center;padding:24px;background:radial-gradient(ellipse at top right,#19395f,transparent 55%),#0b1220;color:#f2f6fc;font-family:'Segoe UI',Tahoma,sans-serif;text-align:center;}" +
                                   ".card{width:min(100%,480px);padding:32px 24px;border:1px solid #35445a;border-radius:24px;background:#142137;box-shadow:0 20px 65px #0008}h2{font-size:24px;margin:0 0 10px}p{color:#b6c5d9;line-height:1.8;margin:0 0 18px}button{display:block;width:100%;padding:15px;margin-top:10px;border-radius:13px;background:#2563eb;color:#fff;border:1px solid #3b82f6;font-weight:700;font-size:16px;cursor:pointer}.secondary{background:#1c2d45;border-color:#52647d}</style></head>" +
                                   "<body><div class='card'><h2>لا يوجد اتصال بالإنترنت</h2><p>تعذر الاتصال بالمنصة الآن. أعد المحاولة أو افتح الدروس التي حفظتها مسبقًا على هذا الجهاز.</p>" +
-                                  "<button onclick='window.AndroidBridge.retryLoading()'>إعادة تشغيل / محاولة الاتصال</button>" +
+                                  "<button onclick='window.AndroidBridge.restartApp()'>إعادة تشغيل البرنامج</button>" +
                                   "<button class='secondary' onclick='window.AndroidBridge.openOfflineLibraryOffline()'>التنزيلات المحفوظة</button></div></body></html>";
                               view.loadDataWithBaseURL(null, offlineHtml, "text/html", "UTF-8", null);
                           }
@@ -4533,9 +4555,12 @@ jobs:
           authorization_start = bridge.index("private String authorizeOfflineDownload(")
           authorization_end = bridge.index("@JavascriptInterface", authorization_start)
           authorization = bridge[authorization_start:authorization_end]
+          player = Path("android-project/app/src/main/java/app/lovable/edall/OfflinePlayerActivity.java").read_text()
+          library = Path("android-project/app/src/main/java/app/lovable/edall/OfflineLibraryActivity.java").read_text()
           checks = {
-              "Pinned NewPipe dependency": "NewPipeExtractor:v0.26.5" in gradle,
-              "Native extraction uses NewPipe": "YoutubeStreamExtractor" in bridge and "ServiceList.YouTube" in bridge,
+              "Pinned latest NewPipe Extractor": "NewPipeExtractor:v0.27.1" in gradle,
+              "Android extraction remains NewPipe-only": "YoutubeStreamExtractor" in bridge and "ServiceList.YouTube" in bridge,
+              "Separate video-only and audio-only extraction": "getVideoOnlyStreams()" in bridge and "getAudioStreams()" in bridge and "getVideoStreams()" not in bridge,
               "Signed stream cache expires": "cacheExpiresAt" in bridge,
               "Force refresh reaches Android bridge": "final boolean force" in bridge and "force === true" in activity,
               "Lovable Cloud backend support": 'host.endsWith(".lovable.cloud")' in bridge,
@@ -4545,11 +4570,19 @@ jobs:
               "Supabase publishable key stays isolated to Auth identity verification": 'header("apikey", publishableKey)' in bridge,
               "Chunked versioned encrypted format": '"video-chunked-v2"' in store and '"EDALL02"' in store,
               "Authenticated header and per-chunk AES-GCM": "headerAad" in store and "chunkAad" in store and "cipher.doFinal(sealed)" in store,
-              "Playback uses Android MediaDataSource": "extends MediaDataSource" in store and "setDataSource(dataSource)" in Path("android-project/app/src/main/java/app/lovable/edall/OfflinePlayerActivity.java").read_text(),
-              "Playback does not decrypt to a plaintext temporary file": "decryptToCache" not in store and "FileOutputStream" not in Path("android-project/app/src/main/java/app/lovable/edall/OfflinePlayerActivity.java").read_text() and "getCacheDir()" not in Path("android-project/app/src/main/java/app/lovable/edall/OfflinePlayerActivity.java").read_text(),
+              "Bundle stores distinct encrypted video and audio tracks": "downloadBundle" in store and "videoTrackId" in store and "audioTrackId" in store and "trackRole" in store,
+              "Playback uses both encrypted Android MediaDataSource tracks": "extends MediaDataSource" in store and "setDataSource(videoSource)" in player and "setDataSource(audioSource)" in player,
+              "Playback synchronizes separate tracks and speed": "Math.abs(difference) > 180" in player and "PlaybackParams" in player and "2.0f" in player,
+              "Playback does not decrypt to a plaintext temporary file": "decryptToCache" not in store and "FileOutputStream" not in player and "getCacheDir()" not in player,
+              "Automatic 30-day expiry": "expiresAt" in store and "30L * 24L * 60L * 60L * 1000L" in store and "cleanupExpired" in store,
+              "Disk-space warning happens before download": "inspectDownloadSpace" in bridge and "getAvailableBytes()" in store and "المساحة المتاحة" in store,
+              "Duplicate detection is available": "findOfflineDownload" in bridge and "findByVideoId" in store,
+              "Native Saved Downloads page exists": "class OfflineLibraryActivity" in library and "OfflineMediaStore.list" in library and "openOfflineLibraryOffline" in bridge,
+              "Offline startup offers restart and saved downloads": "لا يوجد اتصال بالإنترنت" in activity and "openOfflineLibraryOffline" in activity and "restartApp" in bridge,
+              "Account id is encrypted with Android Keystore": "rememberAccount" in store and "EDALL_OFFLINE_ACCOUNT_V1" in store,
               "Account-bound encryption authentication data": 'id + ":" + userId + ":"' in store,
               "Native library verifies Supabase session": "auth/v1/user" in bridge and "verifiedUserId.equalsIgnoreCase(userId)" in bridge,
-              "Offline player blocks screenshots": "FLAG_SECURE" in Path("android-project/app/src/main/java/app/lovable/edall/OfflinePlayerActivity.java").read_text(),
+              "Offline player blocks screenshots": "FLAG_SECURE" in player,
               "Account-scoped delete signature": "public static boolean delete(Context context, String id, String userId)" in store,
               "Delete checks manifest owner": 'item.optString("userId")' in store,
           }
