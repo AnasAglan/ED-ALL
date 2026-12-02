@@ -95,11 +95,22 @@ test('public Windows release rejects feature-branch or stale installer artifacts
     '.head_sha',
     '.workflow_id',
     'actions/runs/$BUILD_RUN_ID/artifacts',
-    'EdAll-Desktop-Installer-v2.6.2',
+    'EdAll-Desktop-Installer-v2.6.3',
     'expired'
   ]) assert.ok(publishWorkflow.includes(marker), `release gate is missing ${marker}`);
 });
 
+
+test('packaged Windows app checks stable GitHub releases on every launch and validates downloaded installer digests', () => {
+  const updater = read('updater.cjs');
+  assert.ok(main.includes("require('./updater.cjs')"));
+  assert.ok(main.includes('desktopUpdater.checkForUpdates()'));
+  assert.ok(updater.includes('/releases/tags/Education'));
+  assert.ok(updater.includes('asset.digest'));
+  assert.ok(updater.includes('SHA-256 verification'));
+  assert.ok(updater.includes('buttons: [\'تنزيل وتثبيت الآن\', \'لاحقًا\']'));
+  assert.ok(updater.includes('app.quit()'));
+});
 
 test('Windows installer uses the version-controlled icon rather than fetching it through production Cloudflare', () => {
   assert.ok(workflow.includes("Copy-Item 'assets\\edall.ico' 'staging\\icon.ico'"));
