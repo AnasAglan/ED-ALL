@@ -1194,6 +1194,7 @@ jobs:
           import android.media.MediaPlayer;
           import android.media.PlaybackParams;
           import android.os.Bundle;
+          import android.os.Build;
           import android.os.Handler;
           import android.os.Looper;
           import android.os.Handler;
@@ -1204,6 +1205,7 @@ jobs:
           import android.view.View;
           import android.widget.ArrayAdapter;
           import android.widget.FrameLayout;
+          import android.widget.Toast;
           import android.widget.LinearLayout;
           import android.widget.ProgressBar;
           import android.widget.MediaController;
@@ -1501,6 +1503,8 @@ jobs:
           import android.app.Activity;
           import android.app.AlertDialog;
           import android.content.Intent;
+          import android.content.ClipData;
+          import android.content.ActivityNotFoundException;
           import android.graphics.Color;
           import android.os.Bundle;
           import android.view.Gravity;
@@ -2458,10 +2462,13 @@ jobs:
               private WebChromeClient.CustomViewCallback customViewCallback;
               private View customView;
               private WebChromeClient webChromeClient;
+              private static final int FILE_CHOOSER_REQUEST_CODE = 7319;
+              private ValueCallback<Uri[]> filePathCallback;
               private static final String PLATFORM_URL = "https://edall.lovable.app/ed_master.html";
 
               private static final String JS_BRIDGE_SHIM =
                   "(function() {" +
+                  "  try { if (!document.getElementById('edall-native-touch-style')) { var s=document.createElement('style'); s.id='edall-native-touch-style'; s.textContent='*{-webkit-tap-highlight-color:transparent!important}button:focus:not(:focus-visible),a:focus:not(:focus-visible),input:focus:not(:focus-visible),textarea:focus:not(:focus-visible),select:focus:not(:focus-visible){outline:none!important;box-shadow:none!important}'; (document.head||document.documentElement).appendChild(s); } } catch(e) {}" +
                   "  if (window.__edallAndroidBridgeInjected) return;" +
                   "  window.__edallAndroidBridgeInjected = true;" +
                   "  window.__edCallbacks = {};" +
@@ -2552,10 +2559,10 @@ jobs:
                   settings.setMediaPlaybackRequiresUserGesture(false);
                   settings.setMixedContentMode(WebSettings.MIXED_CONTENT_NEVER_ALLOW);
                   settings.setAllowFileAccess(false);
-                  settings.setAllowContentAccess(false);
-                  settings.setCacheMode(WebSettings.LOAD_NO_CACHE);
-
-                  webView.clearCache(true);
+                  settings.setAllowContentAccess(true);
+                  settings.setCacheMode(WebSettings.LOAD_DEFAULT);
+                  webView.setLayerType(View.LAYER_TYPE_HARDWARE, null);
+                  if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) webView.setDefaultFocusHighlightEnabled(false);
                   webView.addJavascriptInterface(new WebAppInterface(this, webView), "AndroidBridge");
 
                   webView.setWebViewClient(new WebViewClient() {
@@ -2614,6 +2621,56 @@ jobs:
 
                   webChromeClient = new WebChromeClient() {
                       @Override
+                      public boolean onShowFileChooser(
+                          WebView view,
+                          ValueCallback<Uri[]> callback,
+                          FileChooserParams params
+                      ) {
+                          if (filePathCallback != null) filePathCallback.onReceiveValue(null);
+                          filePathCallback = callback;
+                          Intent intent = new Intent(Intent.ACTION_OPEN_DOCUMENT);
+                          intent.addCategory(Intent.CATEGORY_OPENABLE);
+                          java.util.LinkedHashSet<String> mimeTypes = new java.util.LinkedHashSet<>();
+                          String[] accepted = params == null ? null : params.getAcceptTypes();
+                          if (accepted != null) for (String item : accepted) {
+                              if (item == null) continue;
+                              for (String token : item.split("[,;]")) {
+                                  String type = token.trim().toLowerCase(java.util.Locale.ROOT);
+                                  if (type.startsWith(".")) {
+                                      String extension = type.substring(1);
+                                      String mapped = android.webkit.MimeTypeMap.getSingleton().getMimeTypeFromExtension(extension);
+                                      if (mapped != null) mimeTypes.add(mapped);
+                                  } else if (type.matches("[a-z0-9!#                  webChromeClient = new WebChromeClient() {
+                      @Override
+                      public void onShowCustomView^_.+-]+/([a-z0-9!#                  webChromeClient = new WebChromeClient() {
+                      @Override
+                      public void onShowCustomView^_.+-]+|\\*)")) {
+                                      mimeTypes.add(type);
+                                  }
+                              }
+                          }
+                          if (mimeTypes.isEmpty()) {
+                              intent.setType("*/*");
+                          } else if (mimeTypes.size() == 1) {
+                              intent.setType(mimeTypes.iterator().next());
+                          } else {
+                              intent.setType("*/*");
+                              intent.putExtra(Intent.EXTRA_MIME_TYPES, mimeTypes.toArray(new String[0]));
+                          }
+                          boolean multiple = params != null && params.getMode() == FileChooserParams.MODE_OPEN_MULTIPLE;
+                          intent.putExtra(Intent.EXTRA_ALLOW_MULTIPLE, multiple);
+                          intent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION);
+                          try {
+                              startActivityForResult(intent, FILE_CHOOSER_REQUEST_CODE);
+                          } catch (ActivityNotFoundException error) {
+                              filePathCallback = null;
+                              callback.onReceiveValue(null);
+                              Toast.makeText(MainActivity.this, "لا يوجد تطبيق لاختيار الملفات على هذا الجهاز.", Toast.LENGTH_LONG).show();
+                          }
+                          return true;
+                      }
+
+                      @Override
                       public void onShowCustomView(View view, CustomViewCallback callback) {
                           if (customView != null) {
                               callback.onCustomViewHidden();
@@ -2661,8 +2718,45 @@ jobs:
               @Override
               protected void onResume() {
                   super.onResume();
-                  if (webView != null) webView.clearCache(true);
                   if (appUpdateManager != null) appUpdateManager.resumePendingInstall();
+              }
+
+              @Override
+              protected void onActivityResult(int requestCode, int resultCode, Intent data) {
+                  super.onActivityResult(requestCode, resultCode, data);
+                  if (requestCode != FILE_CHOOSER_REQUEST_CODE) return;
+                  ValueCallback<Uri[]> callback = filePathCallback;
+                  filePathCallback = null;
+                  if (callback == null) return;
+                  if (resultCode != RESULT_OK || data == null) {
+                      callback.onReceiveValue(null);
+                      return;
+                  }
+                  java.util.ArrayList<Uri> selected = new java.util.ArrayList<>();
+                  ClipData clip = data.getClipData();
+                  if (clip != null) {
+                      for (int index = 0; index < clip.getItemCount(); index++) {
+                          Uri uri = clip.getItemAt(index).getUri();
+                          if (uri != null) selected.add(uri);
+                      }
+                  } else if (data.getData() != null) {
+                      selected.add(data.getData());
+                  }
+                  int grantFlags = data.getFlags() & Intent.FLAG_GRANT_READ_URI_PERMISSION;
+                  if (grantFlags != 0) for (Uri uri : selected) {
+                      try { getContentResolver().takePersistableUriPermission(uri, grantFlags); }
+                      catch (SecurityException ignored) {}
+                  }
+                  callback.onReceiveValue(selected.isEmpty() ? null : selected.toArray(new Uri[0]));
+              }
+
+              @Override
+              protected void onDestroy() {
+                  if (filePathCallback != null) {
+                      filePathCallback.onReceiveValue(null);
+                      filePathCallback = null;
+                  }
+                  super.onDestroy();
               }
 
               @Override
