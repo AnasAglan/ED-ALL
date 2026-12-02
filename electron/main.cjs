@@ -618,7 +618,9 @@ if (singleInstanceLock) app.whenReady().then(async () => {
         try {
           const upstream = await net.fetch(reference.url, {
             headers: reference.headers,
-            signal: control && control.signal ? control.signal : AbortSignal.timeout(2 * 60 * 60 * 1000),
+            signal: control && control.signal && typeof AbortSignal.any === 'function'
+              ? AbortSignal.any([control.signal, AbortSignal.timeout(2 * 60 * 60 * 1000)])
+              : (control && control.signal ? control.signal : AbortSignal.timeout(2 * 60 * 60 * 1000)),
             redirect: 'follow',
             bypassCustomProtocolHandlers: true
           });
