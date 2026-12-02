@@ -1196,6 +1196,8 @@ jobs:
           import android.os.Bundle;
           import android.os.Handler;
           import android.os.Looper;
+          import android.os.Handler;
+          import android.os.Looper;
           import android.view.Gravity;
           import android.view.SurfaceHolder;
           import android.view.SurfaceView;
@@ -1203,6 +1205,7 @@ jobs:
           import android.widget.ArrayAdapter;
           import android.widget.FrameLayout;
           import android.widget.LinearLayout;
+          import android.widget.ProgressBar;
           import android.widget.MediaController;
           import android.widget.ProgressBar;
           import android.widget.Spinner;
@@ -1519,6 +1522,20 @@ jobs:
               private String userId;
               private LinearLayout listContainer;
               private TextView countLabel;
+              private LinearLayout activeCard;
+              private TextView activeTitle;
+              private TextView activeMeta;
+              private ProgressBar activeProgress;
+              private Button activeToggle;
+              private Button activeCancel;
+              private String lastCompletedJobId = "";
+              private final Handler progressHandler = new Handler(Looper.getMainLooper());
+              private final Runnable progressTicker = new Runnable() {
+                  @Override public void run() {
+                      renderActiveDownload();
+                      progressHandler.postDelayed(this, 500L);
+                  }
+              };
           
               @Override protected void onCreate(Bundle savedInstanceState) {
                   super.onCreate(savedInstanceState);
@@ -1561,6 +1578,7 @@ jobs:
                   countLabel.setTextColor(Color.rgb(147, 197, 253));
                   countLabel.setTextSize(13);
                   root.addView(countLabel, new LinearLayout.LayoutParams(-1, -2));
+                  buildActiveDownloadCard(root);
           
                   ScrollView scroll = new ScrollView(this);
                   listContainer = new LinearLayout(this);
@@ -1570,8 +1588,112 @@ jobs:
                   root.addView(scroll, new LinearLayout.LayoutParams(-1, 0, 1f));
                   setContentView(root);
                   refresh();
+                  progressHandler.post(progressTicker);
               }
-          
+
+              private void buildActiveDownloadCard(LinearLayout root) {
+                  activeCard = new LinearLayout(this);
+                  activeCard.setOrientation(LinearLayout.VERTICAL);
+                  activeCard.setPadding(dp(14), dp(13), dp(14), dp(13));
+                  activeCard.setBackgroundColor(Color.rgb(25, 48, 77));
+                  activeCard.setVisibility(View.GONE);
+                  LinearLayout.LayoutParams cardParams = new LinearLayout.LayoutParams(-1, -2);
+                  cardParams.topMargin = dp(10);
+                  cardParams.bottomMargin = dp(8);
+                  root.addView(activeCard, cardParams);
+
+                  activeTitle = new TextView(this);
+                  activeTitle.setTextColor(Color.WHITE);
+                  activeTitle.setTextSize(15);
+                  activeTitle.setTypeface(null, android.graphics.Typeface.BOLD);
+                  activeCard.addView(activeTitle, new LinearLayout.LayoutParams(-1, -2));
+
+                  activeMeta = new TextView(this);
+                  activeMeta.setTextColor(Color.rgb(193, 211, 235));
+                  activeMeta.setTextSize(12);
+                  activeMeta.setPadding(0, dp(6), 0, dp(8));
+                  activeCard.addView(activeMeta, new LinearLayout.LayoutParams(-1, -2));
+
+                  activeProgress = new ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal);
+                  activeProgress.setMax(100);
+                  activeCard.addView(activeProgress, new LinearLayout.LayoutParams(-1, dp(8)));
+
+                  LinearLayout buttons = new LinearLayout(this);
+                  buttons.setGravity(Gravity.CENTER_VERTICAL);
+                  buttons.setPadding(0, dp(9), 0, 0);
+                  activeToggle = new Button(this);
+                  activeToggle.setText("إيقاف مؤقت");
+                  activeToggle.setOnClickListener(view -> {
+                      JSONObject job = WebAppInterface.getActiveDownloadSnapshot();
+                      if (job == null) return;
+                      if ("paused".equals(job.optString("status"))) WebAppInterface.resumeActiveDownload();
+                      else WebAppInterface.pauseActiveDownload();
+                      renderActiveDownload();
+                  });
+                  buttons.addView(activeToggle, new LinearLayout.LayoutParams(0, dp(46), 1f));
+
+                  activeCancel = new Button(this);
+                  activeCancel.setText("إلغاء");
+                  activeCancel.setTextColor(Color.rgb(254, 202, 202));
+                  activeCancel.setOnClickListener(view -> new AlertDialog.Builder(this)
+                      .setTitle("إلغاء التنزيل")
+                      .setMessage("سيتم إلغاء التنزيل الحالي وحذف الأجزاء غير المكتملة.")
+                      .setNegativeButton("متابعة", null)
+                      .setPositiveButton("إلغاء التنزيل", (dialog, which) -> {
+                          WebAppInterface.cancelActiveDownload();
+                          renderActiveDownload();
+                      }).show());
+                  LinearLayout.LayoutParams cancelParams = new LinearLayout.LayoutParams(dp(108), dp(46));
+                  cancelParams.leftMargin = dp(8);
+                  buttons.addView(activeCancel, cancelParams);
+                  activeCard.addView(buttons);
+              }
+
+              private void renderActiveDownload() {
+                  if (activeCard == null || isFinishing()) return;
+                  JSONObject job = WebAppInterface.getActiveDownloadSnapshot();
+                  if (job == null) {
+                      activeCard.setVisibility(View.GONE);
+                      return;
+                  }
+                  String status = job.optString("status", "preparing");
+                  String id = job.optString("id", "");
+                  if ("completed".equals(status) && !id.equals(lastCompletedJobId)) {
+                      lastCompletedJobId = id;
+                      refresh();
+                  }
+                  activeCard.setVisibility(View.VISIBLE);
+                  activeTitle.setText(job.optString("title", "فيديو ED-ALL") + " • " + job.optInt("height", 0) + "p");
+                  long downloaded = job.optLong("bytesDownloaded", 0L);
+                  long total = job.optLong("totalBytes", -1L);
+                  double speed = job.optDouble("speedBytesPerSecond", 0d);
+                  int percent = job.optInt("percent", 0);
+                  String state = "paused".equals(status) ? "متوقف مؤقتًا"
+                      : "completed".equals(status) ? "اكتمل التنزيل"
+                      : "cancelled".equals(status) ? "جارٍ الإلغاء"
+                      : "failed".equals(status) ? "فشل التنزيل"
+                      : "preparing".equals(status) ? "جارٍ التجهيز" : "جارٍ التنزيل";
+                  String sizeText = total > 0 ? formatSize(downloaded) + " / " + formatSize(total) + " • " + percent + "%"
+                      : formatSize(downloaded) + " • جارٍ حساب الحجم";
+                  activeMeta.setText(state + " • " + sizeText + " • " + formatSpeed(speed));
+                  activeProgress.setIndeterminate(total <= 0 && !"completed".equals(status));
+                  activeProgress.setProgress(Math.max(0, Math.min(100, percent)));
+                  activeToggle.setEnabled("downloading".equals(status) || "preparing".equals(status) || "paused".equals(status));
+                  activeToggle.setText("paused".equals(status) ? "استئناف" : "إيقاف مؤقت");
+                  activeCancel.setEnabled("downloading".equals(status) || "preparing".equals(status) || "paused".equals(status));
+              }
+
+              private String formatSpeed(double bytes) {
+                  if (bytes < 1024d) return Math.round(bytes) + " B/s";
+                  if (bytes < 1024d * 1024d) return String.format(Locale.getDefault(), "%.1f KB/s", bytes / 1024d);
+                  return String.format(Locale.getDefault(), "%.2f MB/s", bytes / (1024d * 1024d));
+              }
+
+              @Override protected void onDestroy() {
+                  progressHandler.removeCallbacks(progressTicker);
+                  super.onDestroy();
+              }
+
               private void refresh() {
                   listContainer.removeAllViews();
                   if (userId == null) {
