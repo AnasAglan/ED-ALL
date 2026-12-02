@@ -644,7 +644,10 @@ if (singleInstanceLock) app.whenReady().then(async () => {
             };
           }
         } catch (error) {
-          if (attempt === 2) throw error;
+          if ((control && control.signal && control.signal.aborted) || attempt === 2) throw error;
+        }
+        if (control && control.signal && control.signal.aborted) {
+          throw new Error('تم إلغاء التنزيل.');
         }
         await new Promise(resolve => setTimeout(resolve, 500 * (attempt + 1)));
       }
