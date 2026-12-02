@@ -1,6 +1,11 @@
 name: Publish EdAll Windows installer to GitHub Release
 
 on:
+  workflow_run:
+    workflows:
+      - Build EdAll Desktop Installer v2.6.3
+    types: [completed]
+    branches: [main]
   workflow_dispatch:
     inputs:
       build_run_id:
@@ -19,12 +24,12 @@ permissions:
 
 jobs:
   publish:
-    if: ${{ inputs.confirm_public_release }}
+    if: ${{ (github.event_name == 'workflow_run' && github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.head_branch == 'main') || (github.event_name == 'workflow_dispatch' && inputs.confirm_public_release) }}
     runs-on: ubuntu-latest
     steps:
-      - name: Verify selected build run is the current successful main installer build
+      - name: Verify selected or completed main build run is the current successful installer build
         env:
-          BUILD_RUN_ID: ${{ inputs.build_run_id }}
+          BUILD_RUN_ID: ${{ github.event_name == 'workflow_run' && github.event.workflow_run.id || inputs.build_run_id }}
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
