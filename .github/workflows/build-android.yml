@@ -645,7 +645,7 @@ jobs:
                   if (audioUrl == null || audioUrl.trim().isEmpty()) {
                       throw new Exception("لم يتم العثور على مسار صوت مستقل لهذا الفيديو.");
                   }
-                  inspectDownloadSpace(context, videoUrl, audioUrl);
+                  JSONObject space = inspectDownloadSpace(context, videoUrl, audioUrl);
                   String bundleId = UUID.randomUUID().toString();
                   JSONObject videoTrack = null;
                   JSONObject audioTrack = null;
