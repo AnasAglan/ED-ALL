@@ -38,11 +38,21 @@ jobs:
           run_json="$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$BUILD_RUN_ID")"
           workflow_id="$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/build-desktop.yml" --jq '.id')"
           current_main_sha="$(gh api "repos/$GITHUB_REPOSITORY/commits/main" --jq '.sha')"
+          build_sha="$(jq -r '.head_sha' <<< "$run_json")"
 
           test "$(jq -r '.status' <<< "$run_json")" = "completed" || { echo "::error::Selected build run is not completed."; exit 1; }
           test "$(jq -r '.conclusion' <<< "$run_json")" = "success" || { echo "::error::Selected build run did not succeed."; exit 1; }
           test "$(jq -r '.head_branch' <<< "$run_json")" = "main" || { echo "::error::Refusing to publish an installer built from a feature branch."; exit 1; }
-          test "$(jq -r '.head_sha' <<< "$run_json")" = "$current_main_sha" || { echo "::error::Selected installer was not built from the current main commit. Rebuild from main."; exit 1; }
+          [[ "$build_sha" =~ ^[0-9a-f]{40}$ && "$current_main_sha" =~ ^[0-9a-f]{40}$ ]] || { echo "::error::Invalid source commit SHA."; exit 1; }
+
+          # A later workflow-only change does not alter the already-built application payload.
+          # Any later application, dependency, asset, or installer-source change blocks publication.
+          if [[ "$build_sha" != "$current_main_sha" ]]; then
+            compare_json="$(gh api "repos/$GITHUB_REPOSITORY/compare/$build_sha...$current_main_sha")"
+            test "$(jq -r '.status' <<< "$compare_json")" = "ahead" || { echo "::error::The installer build is not an ancestor of current main."; exit 1; }
+            unsafe_changes="$(jq '[.files[] | select(.filename != ".github/workflows/build-desktop.yml" and .filename != ".github/workflows/publish-desktop-release.yml")] | length' <<< "$compare_json")"
+            test "$unsafe_changes" = "0" || { echo "::error::Application files changed after this installer was built; rebuild from current main."; exit 1; }
+          fi
           test "$(jq -r '.path' <<< "$run_json")" = ".github/workflows/build-desktop.yml" || { echo "::error::Selected run is not the desktop installer build workflow."; exit 1; }
           test "$(jq -r '.workflow_id' <<< "$run_json")" = "$workflow_id" || { echo "::error::Selected run has the wrong workflow ID."; exit 1; }
           build_event="$(jq -r '.event' <<< "$run_json")"
