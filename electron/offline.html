@@ -24,6 +24,16 @@ button:disabled{opacity:.5;cursor:wait}
 .primary:hover{background:#1d4ed8}
 .danger{color:#fecaca}
 main{max-width:1180px;margin:0 auto;padding:24px 18px 42px}
+.active-list{display:flex;flex-direction:column;gap:11px;margin:0 0 22px}
+.active-item{padding:15px;border:1px solid rgba(59,130,246,.32);border-radius:16px;background:linear-gradient(150deg,rgba(26,49,80,.98),rgba(16,29,48,.98))}
+.active-head{display:flex;justify-content:space-between;align-items:flex-start;gap:10px}
+.active-head h3{font-size:14px;margin:0 0 6px;line-height:1.5;overflow-wrap:anywhere}
+.active-state{font-size:11px;color:#bfdbfe;white-space:nowrap}
+.progress-track{height:9px;border-radius:99px;overflow:hidden;background:rgba(148,163,184,.18);margin:12px 0 8px}
+.progress-fill{height:100%;width:0;border-radius:99px;background:linear-gradient(90deg,#60a5fa,#2563eb);transition:width .2s}
+.progress-meta{display:flex;justify-content:space-between;gap:10px;flex-wrap:wrap;color:var(--muted);font-size:11px;line-height:1.7}
+.active-actions{display:flex;gap:8px;flex-wrap:wrap;margin-top:12px}
+.active-actions button{flex:1;min-width:100px;font-size:12px;padding:8px 10px}
 .notice{display:flex;align-items:flex-start;gap:12px;padding:15px 17px;border:1px solid rgba(59,130,246,.26);border-radius:15px;background:rgba(30,64,112,.25);color:#bfd6f7;line-height:1.75;font-size:13px;margin-bottom:20px}
 .notice-icon{width:29px;height:29px;flex:none;display:grid;place-items:center;border-radius:10px;background:rgba(59,130,246,.16);color:#93c5fd}
 .layout{display:grid;grid-template-columns:minmax(275px,370px) minmax(0,1fr);gap:18px;align-items:start}
@@ -71,6 +81,10 @@ video{display:block;width:100%;max-height:64vh;aspect-ratio:16/9;background:#000
     <div class="notice-icon">✓</div>
     <div>تُحفظ الصورة والصوت في مسارين منفصلين ومشفّرين داخل مساحة التطبيق الخاصة. تُحمى مفاتيح التشفير بواسطة تخزين Windows الآمن، وتنتهي صلاحية التنزيل تلقائيًا بعد 30 يومًا.</div>
   </div>
+  <section aria-labelledby="activeTitle" style="margin-bottom:22px">
+    <div class="section-title"><h2 id="activeTitle">التنزيلات قيد التنفيذ</h2><span id="activeCount" class="count">0 تنزيل</span></div>
+    <div id="activeDownloads" class="active-list" aria-live="polite"><div class="empty">لا توجد تنزيلات قيد التنفيذ.</div></div>
+  </section>
   <div class="layout">
     <section>
       <div class="section-title"><h2>دروسك المحفوظة</h2><span id="count" class="count">—</span></div>
