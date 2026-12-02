@@ -5012,7 +5012,6 @@ jobs:
           base64 --decode "$RUNNER_TEMP/edall-icon.b64" > "$RUNNER_TEMP/edall-icon.png"
           python3 - <<'PY'
           from pathlib import Path
-          import re
           from PIL import Image, ImageDraw
           import math
           import os
@@ -5064,6 +5063,7 @@ jobs:
         run: |
           python - <<'PY'
           from pathlib import Path
+          import re
           bridge = Path("android-project/app/src/main/java/app/lovable/edall/WebAppInterface.java").read_text()
           activity = Path("android-project/app/src/main/java/app/lovable/edall/MainActivity.java").read_text()
           store = Path("android-project/app/src/main/java/app/lovable/edall/OfflineMediaStore.java").read_text()
