@@ -33,9 +33,30 @@ jobs:
             node --check $file
             if ($LASTEXITCODE -ne 0) { throw "JavaScript syntax validation failed: $file" }
           }
-      - name: Run encrypted vault, library and installer integration tests
+      - name: Run encrypted vault tests
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
-          node --test electron/offline-vault.test.cjs electron/offline-library.test.cjs electron/offline-installer-integration.test.cjs electron/updater.test.cjs
-          if ($LASTEXITCODE -ne 0) { throw 'Encrypted offline desktop tests failed.' }
+          node --test --test-reporter=dot electron/offline-vault.test.cjs
+          if ($LASTEXITCODE -ne 0) { throw 'Encrypted offline vault tests failed.' }
+
+      - name: Run encrypted offline library tests
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          node --test --test-reporter=dot electron/offline-library.test.cjs
+          if ($LASTEXITCODE -ne 0) { throw 'Encrypted offline library tests failed.' }
+
+      - name: Run desktop offline installer integration tests
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          node --test --test-reporter=dot electron/offline-installer-integration.test.cjs
+          if ($LASTEXITCODE -ne 0) { throw 'Desktop offline installer integration tests failed.' }
+
+      - name: Run Windows updater tests
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          node --test --test-reporter=dot electron/updater.test.cjs
+          if ($LASTEXITCODE -ne 0) { throw 'Windows updater tests failed.' }
