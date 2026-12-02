@@ -7,12 +7,14 @@ on:
       - main
     paths:
       - '.github/workflows/build-android.yml'
+      - 'android/**'
   push:
     branches:
       - main
       - master
     paths:
       - '.github/workflows/build-android.yml'
+      - 'android/**'
 
 permissions:
   contents: write
@@ -196,6 +198,7 @@ jobs:
           <manifest xmlns:android="http://schemas.android.com/apk/res/android">
               <uses-permission android:name="android.permission.INTERNET" />
               <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
+              <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
 
               <application
                   android:allowBackup="true"
@@ -223,6 +226,15 @@ jobs:
                       android:name=".OfflineLibraryActivity"
                       android:exported="false"
                       android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboardHidden" />
+                  <provider
+                      android:name="androidx.core.content.FileProvider"
+                      android:authorities="${applicationId}.fileprovider"
+                      android:exported="false"
+                      android:grantUriPermissions="true">
+                      <meta-data
+                          android:name="android.support.FILE_PROVIDER_PATHS"
+                          android:resource="@xml/update_paths" />
+                  </provider>
               </application>
           </manifest>
           EOF
@@ -2079,6 +2091,7 @@ jobs:
           import org.schabi.newpipe.extractor.localization.Localization;
 
           public class MainActivity extends AppCompatActivity {
+              private AppUpdateManager appUpdateManager;
               private WebView webView;
               private FrameLayout customViewContainer;
               private WebChromeClient.CustomViewCallback customViewCallback;
@@ -2265,6 +2278,8 @@ jobs:
                   };
                   webView.setWebChromeClient(webChromeClient);
                   webView.loadUrl(PLATFORM_URL);
+                  appUpdateManager = new AppUpdateManager(this);
+                  appUpdateManager.checkAtStartup();
               }
 
               private void exitCustomView() {
@@ -2286,6 +2301,7 @@ jobs:
               protected void onResume() {
                   super.onResume();
                   if (webView != null) webView.clearCache(true);
+                  if (appUpdateManager != null) appUpdateManager.resumePendingInstall();
               }
 
               @Override
@@ -4603,6 +4619,14 @@ jobs:
           print("PASS: Android bridge does not route through Piped, Invidious, or yt-dlp.")
           PY
 
+      - name: Add Android release updater source and private APK provider paths
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p android-project/app/src/main/java/app/lovable/edall
+          mkdir -p android-project/app/src/main/res/xml
+          cp android/AppUpdateManager.java android-project/app/src/main/java/app/lovable/edall/AppUpdateManager.java
+          cp android/res/xml/update_paths.xml android-project/app/src/main/res/xml/update_paths.xml
       - name: Verify Gradle Version
         run: gradle --version
 
@@ -4675,29 +4699,25 @@ jobs:
           path: android-project/app/build/outputs/apk/release/app-release-unsigned.apk
           if-no-files-found: error
 
-      - name: Publish APK to GitHub Releases (optional)
-        if: github.event_name != 'pull_request' && startsWith(github.ref, 'refs/heads/')
-        continue-on-error: true
+      - name: Publish signed APK to the Android update channel
+        if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
         env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          RELEASE_TAG: Education
-          RELEASE_TITLE: ED ALL Mobile Platform
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: Android
         run: |
           set -euo pipefail
-          test -f EdAll.apk
-
+          test -s EdAll.apk
+          VERSION_NAME="3.3.${GITHUB_RUN_NUMBER}"
+          VERSION_CODE=$((100000 + GITHUB_RUN_NUMBER))
+          RELEASE_TITLE="ED ALL Android v${VERSION_NAME}"
+          RELEASE_NOTES="$(printf 'ED ALL Android application release.\nandroidVersionName=%s\nandroidVersionCode=%s\n' "$VERSION_NAME" "$VERSION_CODE")"
           if gh release view "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
-            echo "Release '$RELEASE_TAG' exists; replacing APK asset."
-            if ! gh release upload "$RELEASE_TAG" EdAll.apk --clobber --repo "$GITHUB_REPOSITORY"; then
-              echo "::warning title=Release publishing failed::The APK build and artifact upload succeeded, but GitHub Release upload failed. Check Settings > Actions > General > Workflow permissions and select Read and write permissions."
-            fi
+            gh release upload "$RELEASE_TAG" EdAll.apk --clobber --repo "$GITHUB_REPOSITORY"
+            gh release edit "$RELEASE_TAG" --title "$RELEASE_TITLE" --notes "$RELEASE_NOTES" --repo "$GITHUB_REPOSITORY"
           else
-            echo "Release '$RELEASE_TAG' does not exist; creating it."
-            if ! gh release create "$RELEASE_TAG" EdAll.apk \
+            gh release create "$RELEASE_TAG" EdAll.apk \
               --title "$RELEASE_TITLE" \
-              --notes "Automated ED ALL Android APK build." \
+              --notes "$RELEASE_NOTES" \
               --target "$GITHUB_SHA" \
-              --repo "$GITHUB_REPOSITORY"; then
-              echo "::warning title=Release publishing failed::The APK build and artifact upload succeeded, but GitHub Release creation failed. Check Settings > Actions > General > Workflow permissions and select Read and write permissions."
-            fi
+              --repo "$GITHUB_REPOSITORY"
           fi
