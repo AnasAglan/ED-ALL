@@ -1721,6 +1721,106 @@ jobs:
               private final Map<String, String> cache = new ConcurrentHashMap<>();
               private final Map<String, Long> cacheExpiresAt = new ConcurrentHashMap<>();
               private final AtomicBoolean downloadInProgress = new AtomicBoolean(false);
+              private static volatile DownloadJob ACTIVE_DOWNLOAD;
+
+              private static final class DownloadJob {
+                  final String id = UUID.randomUUID().toString();
+                  final String videoId;
+                  final String title;
+                  final int height;
+                  final OfflineMediaStore.DownloadControl control = new OfflineMediaStore.DownloadControl();
+                  private long bytesDownloaded;
+                  private long totalBytes;
+                  private long lastBytes;
+                  private long lastAt = System.currentTimeMillis();
+                  private double speedBytesPerSecond;
+                  private String stage = "preparing";
+                  private String status = "preparing";
+                  private String error = "";
+
+                  DownloadJob(String videoId, String title, int height, long totalBytes) {
+                      this.videoId = videoId;
+                      this.title = title == null ? "ED-ALL video" : title;
+                      this.height = height;
+                      this.totalBytes = totalBytes > 0 ? totalBytes : -1L;
+                  }
+
+                  synchronized void update(long bytes, long total, String nextStage) {
+                      bytesDownloaded = Math.max(bytesDownloaded, Math.max(0L, bytes));
+                      if (total > 0) totalBytes = total;
+                      if (nextStage != null) stage = nextStage;
+                      long now = System.currentTimeMillis();
+                      long elapsed = now - lastAt;
+                      if (elapsed >= 600L) {
+                          speedBytesPerSecond = Math.max(0d, (bytesDownloaded - lastBytes) * 1000d / elapsed);
+                          lastBytes = bytesDownloaded;
+                          lastAt = now;
+                      }
+                      if (!"paused".equals(status) && !"cancelled".equals(status)) status = "downloading";
+                  }
+
+                  synchronized void finish(String nextStatus, String message) {
+                      status = nextStatus;
+                      error = message == null ? "" : message;
+                      speedBytesPerSecond = 0d;
+                  }
+
+                  synchronized JSONObject snapshot() {
+                      JSONObject value = new JSONObject();
+                      try {
+                          value.put("id", id);
+                          value.put("videoId", videoId);
+                          value.put("title", title);
+                          value.put("height", height);
+                          value.put("status", status);
+                          value.put("stage", stage);
+                          value.put("bytesDownloaded", bytesDownloaded);
+                          value.put("totalBytes", totalBytes > 0 ? totalBytes : JSONObject.NULL);
+                          value.put("speedBytesPerSecond", speedBytesPerSecond);
+                          value.put("percent", totalBytes > 0 ? Math.min(100, (int) (bytesDownloaded * 100L / totalBytes)) : JSONObject.NULL);
+                          value.put("error", error);
+                      } catch (Exception ignored) {}
+                      return value;
+                  }
+              }
+
+              public static JSONObject getActiveDownloadSnapshot() {
+                  DownloadJob job = ACTIVE_DOWNLOAD;
+                  return job == null ? null : job.snapshot();
+              }
+
+              public static boolean pauseActiveDownload() {
+                  DownloadJob job = ACTIVE_DOWNLOAD;
+                  if (job == null) return false;
+                  synchronized (job) {
+                      if (!"downloading".equals(job.status) && !"preparing".equals(job.status)) return false;
+                      job.status = "paused";
+                  }
+                  job.control.pause();
+                  return true;
+              }
+
+              public static boolean resumeActiveDownload() {
+                  DownloadJob job = ACTIVE_DOWNLOAD;
+                  if (job == null) return false;
+                  synchronized (job) {
+                      if (!"paused".equals(job.status)) return false;
+                      job.status = "downloading";
+                  }
+                  job.control.resume();
+                  return true;
+              }
+
+              public static boolean cancelActiveDownload() {
+                  DownloadJob job = ACTIVE_DOWNLOAD;
+                  if (job == null) return false;
+                  synchronized (job) {
+                      if ("completed".equals(job.status) || "failed".equals(job.status) || "cancelled".equals(job.status)) return false;
+                      job.status = "cancelled";
+                  }
+                  job.control.cancel();
+                  return true;
+              }
           
               public WebAppInterface(Context context, WebView webView) {
                   this.context = context;
@@ -2021,27 +2121,35 @@ jobs:
                                   .setTitle("تأكيد التنزيل المشفّر")
                                   .setMessage("سيتم تنزيل الصورة والصوت في مسارين منفصلين ومشفّرين، وسيتم حذفهما تلقائيًا بعد 30 يومًا.\n\n" + estimateText + "\n\nهل تريد المتابعة؟")
                                   .setPositiveButton("بدء التنزيل", (box, which) -> {
-                                      ProgressDialog progress = new ProgressDialog(context);
-                                      progress.setMessage("جارٍ تنزيل مساري الصورة والصوت وتشفيرهما...");
-                                      progress.setCancelable(false);
-                                      progress.show();
+                                      final long expectedBytes = space.optLong("estimatedBytes", -1L);
+                                      final DownloadJob downloadJob = new DownloadJob(videoId, title, selectedHeight, expectedBytes);
+                                      ACTIVE_DOWNLOAD = downloadJob;
                                       executor.execute(() -> {
                                           try {
                                               JSONObject saved = OfflineMediaStore.downloadBundle(
-                                                  context, authorizedUserId, videoId, title, selectedHeight, videoUrl, audioUrl);
+                                                  context, authorizedUserId, videoId, title, selectedHeight, videoUrl, audioUrl,
+                                                  downloadJob.control,
+                                                  (bytes, total, stage) -> downloadJob.update(bytes, total, stage));
                                               saved.put("success", true);
                                               saved.put("message", "تم حفظ الصورة والصوت في ملفين مشفّرين.");
+                                              downloadJob.finish("completed", "");
                                               sendOfflineResult(callbackId, saved.toString());
                                           } catch (Exception error) {
+                                              String message = downloadJob.control.isCancelled()
+                                                  ? "ألغيت عملية التنزيل."
+                                                  : (error.getMessage() == null ? "تعذر تنزيل الفيديو." : error.getMessage());
+                                              downloadJob.finish(downloadJob.control.isCancelled() ? "cancelled" : "failed", message);
                                               JSONObject result = new JSONObject();
                                               try {
                                                   result.put("success", false);
-                                                  result.put("error", error.getMessage() == null ? "تعذر تنزيل الفيديو." : error.getMessage());
+                                                  result.put("error", message);
                                               } catch (Exception ignored) {}
                                               sendOfflineResult(callbackId, result.toString());
                                           } finally {
                                               downloadInProgress.set(false);
-                                              mainHandler.post(() -> { if (progress.isShowing()) progress.dismiss(); });
+                                              mainHandler.postDelayed(() -> {
+                                                  if (ACTIVE_DOWNLOAD == downloadJob) ACTIVE_DOWNLOAD = null;
+                                              }, 8000L);
                                           }
                                       });
                                   })
