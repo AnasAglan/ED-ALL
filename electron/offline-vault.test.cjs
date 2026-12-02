@@ -167,3 +167,46 @@ test('fails closed when OS-backed key storage is unavailable', async t => {
     await assert.rejects(() => fs.access(filePath));
   });
 });
+
+
+test('reports encrypted byte progress and pauses safely between stream chunks', async t => {
+  await withTemp(t, async directory => {
+    const plain = Buffer.alloc(2 * 1024 * 1024, 0x5a);
+    const safeStorage = createTestSafeStorage();
+    const filePath = path.join(directory, 'progress.edenc');
+    let checkpointCount = 0;
+    let resumeTransfer;
+    let reachedPause;
+    const paused = new Promise(resolve => { reachedPause = resolve; });
+    const control = {
+      async checkpoint() {
+        checkpointCount++;
+        if (checkpointCount === 2) {
+          await new Promise(resolve => { resumeTransfer = resolve; reachedPause(); });
+        }
+      }
+    };
+    const progress = [];
+    const pending = encryptMediaStream({
+      source: Readable.from([plain.subarray(0, 1024 * 1024), plain.subarray(1024 * 1024)]),
+      filePath,
+      safeStorage,
+      contentType: 'video/mp4',
+      control,
+      baseBytes: 1200,
+      totalBytes: plain.length + 1200,
+      onProgress: (bytesDownloaded, totalBytes) => progress.push({ bytesDownloaded, totalBytes })
+    });
+
+    await paused;
+    await assert.rejects(() => fs.access(filePath));
+    assert.ok(progress.some(item => item.bytesDownloaded === 1200 + 1024 * 1024));
+    resumeTransfer();
+
+    const descriptor = await pending;
+    assert.equal(progress.at(-1).bytesDownloaded, 1200 + plain.length);
+    assert.equal(progress.at(-1).totalBytes, 1200 + plain.length);
+    const response = createEncryptedMediaResponse({ filePath, descriptor, safeStorage });
+    assert.deepEqual(await collect(response.body), plain);
+  });
+});
