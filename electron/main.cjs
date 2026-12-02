@@ -12,10 +12,11 @@ const ORIGIN = 'https://edall.lovable.app';
 const HOME = ORIGIN + '/ed_master.html';
 const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 const streams = new Map(), jobs = new Map(), cache = new Map();
-let windowRef, toolReady, offlineLibrary, activeOfflineUserId = null, offlineAccountSyncRevision = 0;
+let windowRef, downloadsWindowRef, toolReady, offlineLibrary, activeOfflineUserId = null, offlineAccountSyncRevision = 0;
+const offlineDownloadJobs = new Map();
 let cachedPlatformHtml = null, platformRefreshPromise = null, platformRefreshStartedThisRun = false;
 // Versioned cache prevents a stale cache from an older installer from overriding this build.
-const getPlatformCachePath = () => path.join(app.getPath('userData'), 'platform-v2.6.3.html');
+const getPlatformCachePath = () => path.join(app.getPath('userData'), 'platform-v2.6.4.html');
 protocol.registerSchemesAsPrivileged([{ scheme: 'edmedia', privileges: { standard: true, secure: true, stream: true, supportFetchAPI: true, corsEnabled: true } }]);
 const singleInstanceLock = app.requestSingleInstanceLock();
 if (!singleInstanceLock) {
@@ -58,6 +59,161 @@ function assertMainFrame(event, allowOfflineUi = false) {
   } catch {}
   if (allowOfflineUi && isOfflineUiUrl(event.senderFrame.url)) return;
   throw new Error('Access denied');
+}
+
+function assertDownloadsFrame(event) {
+  if (
+    !downloadsWindowRef ||
+    downloadsWindowRef.isDestroyed() ||
+    event.sender !== downloadsWindowRef.webContents ||
+    event.senderFrame !== event.sender.mainFrame ||
+    !isOfflineUiUrl(event.senderFrame.url)
+  ) throw new Error('Access denied');
+}
+
+function publishOfflineDownload(job) {
+  if (!job) return;
+  const snapshot = job.snapshot();
+  for (const target of [windowRef, downloadsWindowRef]) {
+    if (!target || target.isDestroyed()) continue;
+    try { target.webContents.send('edall:offline-download-update', snapshot); } catch (_) {}
+  }
+}
+
+function createOfflineDownloadJob(videoId, height) {
+  const controller = new AbortController();
+  const id = crypto.randomUUID();
+  let paused = false;
+  let cancelled = false;
+  let wakePaused = null;
+  let bytesDownloaded = 0;
+  let totalBytes = null;
+  let speedBytesPerSecond = 0;
+  let lastSpeedBytes = 0;
+  let lastSpeedAt = Date.now();
+  let stage = 'preparing';
+  const job = {
+    id, videoId: String(videoId), height: Number(height), title: 'Video',
+    status: 'preparing', error: null, result: null,
+    signal: controller.signal,
+    async checkpoint() {
+      while (paused && !cancelled) {
+        await new Promise(resolve => { wakePaused = resolve; });
+        wakePaused = null;
+      }
+      if (cancelled || controller.signal.aborted) {
+        const error = new Error('تم إلغاء التنزيل.');
+        error.code = 'DOWNLOAD_CANCELLED';
+        throw error;
+      }
+    },
+    setMeta(values = {}) {
+      if (values.title) job.title = String(values.title).slice(0, 160);
+      if (Number.isFinite(Number(values.totalBytes)) && Number(values.totalBytes) > 0) totalBytes = Number(values.totalBytes);
+      if (values.stage) stage = String(values.stage);
+      if (!paused && !cancelled) job.status = stage === 'preparing' ? 'preparing' : 'downloading';
+      publishOfflineDownload(job);
+    },
+    update(progress = {}) {
+      if (Number.isFinite(Number(progress.bytesDownloaded))) bytesDownloaded = Math.max(bytesDownloaded, Number(progress.bytesDownloaded));
+      if (Number.isFinite(Number(progress.totalBytes)) && Number(progress.totalBytes) > 0) totalBytes = Number(progress.totalBytes);
+      if (progress.stage) stage = String(progress.stage);
+      const now = Date.now();
+      const elapsed = now - lastSpeedAt;
+      if (elapsed >= 600) {
+        speedBytesPerSecond = Math.max(0, (bytesDownloaded - lastSpeedBytes) * 1000 / elapsed);
+        lastSpeedBytes = bytesDownloaded;
+        lastSpeedAt = now;
+      }
+      if (!paused && !cancelled) job.status = 'downloading';
+      publishOfflineDownload(job);
+    },
+    pause() {
+      if (cancelled || job.status === 'completed' || paused) return false;
+      paused = true;
+      job.status = 'paused';
+      publishOfflineDownload(job);
+      return true;
+    },
+    resume() {
+      if (cancelled || !paused) return false;
+      paused = false;
+      job.status = 'downloading';
+      if (wakePaused) wakePaused();
+      publishOfflineDownload(job);
+      return true;
+    },
+    cancel() {
+      if (cancelled || job.status === 'completed') return false;
+      cancelled = true;
+      paused = false;
+      job.status = 'cancelled';
+      controller.abort();
+      if (wakePaused) wakePaused();
+      publishOfflineDownload(job);
+      return true;
+    },
+    complete(result) {
+      job.status = 'completed';
+      job.result = result || null;
+      if (result && Number.isFinite(Number(result.sizeBytes))) bytesDownloaded = Number(result.sizeBytes);
+      speedBytesPerSecond = 0;
+      publishOfflineDownload(job);
+    },
+    fail(error) {
+      job.error = String(error && error.message || error || 'Download failed').slice(0, 500);
+      job.status = cancelled ? 'cancelled' : 'failed';
+      speedBytesPerSecond = 0;
+      publishOfflineDownload(job);
+    },
+    snapshot() {
+      return {
+        id, videoId: job.videoId, title: job.title, height: job.height,
+        status: job.status, stage, bytesDownloaded, totalBytes,
+        speedBytesPerSecond,
+        percent: totalBytes > 0 ? Math.min(100, Math.floor(bytesDownloaded * 100 / totalBytes)) : null,
+        error: job.error
+      };
+    }
+  };
+  return job;
+}
+
+function getActiveOfflineDownloads() {
+  return [...offlineDownloadJobs.values()]
+    .filter(job => ['preparing', 'downloading', 'paused'].includes(job.status))
+    .map(job => job.snapshot());
+}
+
+async function openDownloadsWindow(userId = activeOfflineUserId) {
+  if (!UUID_PATTERN.test(String(userId || ''))) {
+    throw new Error('Sign in to ED-ALL before opening your downloads.');
+  }
+  if (downloadsWindowRef && !downloadsWindowRef.isDestroyed()) {
+    downloadsWindowRef.show();
+    downloadsWindowRef.focus();
+    downloadsWindowRef.webContents.send('edall:offline-downloads-refresh');
+    return true;
+  }
+  downloadsWindowRef = new BrowserWindow({
+    width: 1120, height: 820, minWidth: 680, minHeight: 560,
+    title: 'ED-ALL — التنزيلات',
+    icon: path.join(__dirname, 'icon.ico'),
+    autoHideMenuBar: true,
+    webPreferences: {
+      preload: path.join(__dirname, 'preload.cjs'),
+      contextIsolation: true, sandbox: true, nodeIntegration: false,
+      webviewTag: false, devTools: false
+    }
+  });
+  downloadsWindowRef.setContentProtection(true);
+  downloadsWindowRef.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
+  downloadsWindowRef.webContents.on('will-navigate', (event, raw) => {
+    if (!isOfflineUiUrl(raw)) event.preventDefault();
+  });
+  downloadsWindowRef.on('closed', () => { downloadsWindowRef = null; });
+  await downloadsWindowRef.loadFile(path.join(__dirname, 'offline.html'), { query: { userId } });
+  return true;
 }
 function getRegisteredStream(raw) {
   let url;
@@ -247,33 +403,39 @@ async function ensureOfflineDiskSpace(videoReference, audioReference) {
       ' GB. احذف بعض الملفات أو اختر جودة أقل ثم أعد المحاولة.'
     );
   }
-  return { availableBytes: available, estimatedBytes: knownEstimate || null, requiredBytes: required };
+  return {
+    availableBytes: available,
+    estimatedBytes: knownEstimate || null,
+    videoBytes: videoSize || Number(videoReference.sizeBytes) || null,
+    audioBytes: audioSize || Number(audioReference.sizeBytes) || null,
+    requiredBytes: required
+  };
 }
 
-async function downloadOfflineVideo(id, height, courseId, lessonId, accessToken, supabaseUrl, publishableKey) {
-  if (process.platform !== 'win32') {
-    throw new Error('Encrypted offline downloads are currently supported on Windows only.');
-  }
+async function downloadOfflineVideo(id, height, courseId, lessonId, accessToken, supabaseUrl, publishableKey, downloadJob) {
+  if (process.platform !== 'win32') throw new Error('Encrypted offline downloads are currently supported on Windows only.');
   if (!offlineLibrary) throw new Error('Encrypted offline storage is unavailable.');
   await assertSafeStorageAvailable(safeStorage);
   if (!/^[a-zA-Z0-9_-]{11}$/.test(String(id))) throw new Error('Invalid video ID.');
-  // Server entitlement is checked before any media extraction or download begins.
+  downloadJob.setMeta({ stage: 'preparing' });
+  await downloadJob.checkpoint();
   const userId = await authorizeOfflineDownload({
     courseId, lessonId, videoId: String(id), accessToken, supabaseUrl, publishableKey
   });
   for (let attempt = 0; attempt < 2; attempt++) {
-    // YouTube media URLs are short-lived. Always refresh them immediately before
-    // download, then refresh once more if the provider rejects an expired URL.
+    await downloadJob.checkpoint();
     const bundle = await extract(String(id), true);
     const selected = bundle.videos.find(item => item.h === Number(height) && item.hasAudio === false);
     if (!selected) throw new Error('The selected quality has no separate video-only stream.');
-    if (!bundle.audio || !bundle.audio.url) {
-      throw new Error('This video has no compatible separate audio stream and cannot be saved.');
-    }
+    if (!bundle.audio || !bundle.audio.url) throw new Error('This video has no compatible separate audio stream and cannot be saved.');
     const video = getRegisteredStream(selected.url);
     const audio = getRegisteredStream(bundle.audio.url);
     if (!video || !audio) throw new Error('The extracted media URLs expired. Please try the download again.');
-    await ensureOfflineDiskSpace(video, audio);
+    const disk = await ensureOfflineDiskSpace(video, audio);
+    const totalBytes = Number(disk.estimatedBytes) > 0 ? Number(disk.estimatedBytes) : null;
+    video.sizeBytes = Number(disk.videoBytes) > 0 ? Number(disk.videoBytes) : video.sizeBytes;
+    audio.sizeBytes = Number(disk.audioBytes) > 0 ? Number(disk.audioBytes) : audio.sizeBytes;
+    downloadJob.setMeta({ title: bundle.title, totalBytes, stage: 'downloading' });
     try {
       const saved = await offlineLibrary.save({
         userId,
@@ -281,15 +443,16 @@ async function downloadOfflineVideo(id, height, courseId, lessonId, accessToken,
         videoId: String(id),
         height: selected.h,
         video: { ...video, mimeType: selected.mimeType || video.mimeType || 'video/mp4' },
-        audio: { ...audio, mimeType: bundle.audio.mimeType || audio.mimeType || 'audio/mp4' }
+        audio: { ...audio, mimeType: bundle.audio.mimeType || audio.mimeType || 'audio/mp4' },
+        control: downloadJob,
+        onProgress: progress => downloadJob.update(progress)
       });
+      await downloadJob.checkpoint();
       await offlineLibrary.rememberAccount(userId);
       activeOfflineUserId = userId;
       return saved;
     } catch (error) {
-      if (attempt === 0 && (error && (error.status === 403 || error.status === 410))) {
-        continue;
-      }
+      if (attempt === 0 && (error && (error.status === 403 || error.status === 410))) continue;
       throw error;
     }
   }
@@ -449,13 +612,15 @@ if (singleInstanceLock) app.whenReady().then(async () => {
   offlineLibrary = new OfflineLibrary({
     directory: path.join(app.getPath('userData'), 'offline-media'),
     safeStorage,
-    fetchMedia: async reference => {
+    fetchMedia: async (reference, control) => {
       let lastStatus = 0;
       for (let attempt = 0; attempt < 3; attempt++) {
         try {
           const upstream = await net.fetch(reference.url, {
             headers: reference.headers,
-            signal: AbortSignal.timeout(2 * 60 * 60 * 1000),
+            signal: control && control.signal && typeof AbortSignal.any === 'function'
+              ? AbortSignal.any([control.signal, AbortSignal.timeout(2 * 60 * 60 * 1000)])
+              : (control && control.signal ? control.signal : AbortSignal.timeout(2 * 60 * 60 * 1000)),
             redirect: 'follow',
             bypassCustomProtocolHandlers: true
           });
@@ -479,7 +644,10 @@ if (singleInstanceLock) app.whenReady().then(async () => {
             };
           }
         } catch (error) {
-          if (attempt === 2) throw error;
+          if ((control && control.signal && control.signal.aborted) || attempt === 2) throw error;
+        }
+        if (control && control.signal && control.signal.aborted) {
+          throw new Error('تم إلغاء التنزيل.');
         }
         await new Promise(resolve => setTimeout(resolve, 500 * (attempt + 1)));
       }
@@ -514,7 +682,25 @@ if (singleInstanceLock) app.whenReady().then(async () => {
   });
   ipcMain.handle('edall:download-offline', async (event, id, height, courseId, lessonId, accessToken, supabaseUrl, publishableKey) => {
     assertMainFrame(event);
-    return downloadOfflineVideo(id, height, courseId, lessonId, accessToken, supabaseUrl, publishableKey);
+    const job = createOfflineDownloadJob(id, height);
+    offlineDownloadJobs.set(job.id, job);
+    publishOfflineDownload(job);
+    try {
+      const saved = await downloadOfflineVideo(id, height, courseId, lessonId, accessToken, supabaseUrl, publishableKey, job);
+      job.complete(saved);
+      if (downloadsWindowRef && !downloadsWindowRef.isDestroyed()) downloadsWindowRef.webContents.send('edall:offline-downloads-refresh');
+      return saved;
+    } catch (error) {
+      job.fail(error);
+      throw error;
+    } finally {
+      setTimeout(() => {
+        if (['completed', 'failed', 'cancelled'].includes(job.status)) {
+          offlineDownloadJobs.delete(job.id);
+          publishOfflineDownload(job);
+        }
+      }, 12000).unref?.();
+    }
   });
   ipcMain.handle('edall:find-offline', async (event, videoId) => {
     assertMainFrame(event);
@@ -523,14 +709,14 @@ if (singleInstanceLock) app.whenReady().then(async () => {
     return found ? { found: true, id: found.id, title: found.title, height: found.height } : { found: false };
   });
   ipcMain.handle('edall:list-offline', async event => {
-    assertMainFrame(event, true);
+    assertDownloadsFrame(event);
     if (!UUID_PATTERN.test(String(activeOfflineUserId || ''))) {
       throw new Error('Open Saved Downloads from the signed-in ED-ALL account first.');
     }
     return offlineLibrary.list(activeOfflineUserId);
   });
   ipcMain.handle('edall:delete-offline', async (event, id) => {
-    assertMainFrame(event, true);
+    assertDownloadsFrame(event);
     if (!UUID_PATTERN.test(String(activeOfflineUserId || ''))) {
       throw new Error('No authenticated ED-ALL account is selected.');
     }
@@ -542,8 +728,7 @@ if (singleInstanceLock) app.whenReady().then(async () => {
       throw new Error('Sign in to the ED-ALL account whose saved downloads you want to open.');
     }
     await offlineLibrary.rememberAccount(userId);
-    await windowRef.loadFile(path.join(__dirname, 'offline.html'), { query: { userId } });
-    return true;
+    return openDownloadsWindow(userId);
   });
   ipcMain.handle('edall:show-saved-downloads', async event => {
     assertMainFrame(event, true);
@@ -551,21 +736,38 @@ if (singleInstanceLock) app.whenReady().then(async () => {
       activeOfflineUserId = await offlineLibrary.getRememberedAccount();
     }
     await offlineLibrary.purgeExpired().catch(() => {});
-    await windowRef.loadFile(path.join(__dirname, 'offline.html'), {
-      query: { userId: UUID_PATTERN.test(String(activeOfflineUserId || '')) ? activeOfflineUserId : '' }
-    });
-    return true;
+    return openDownloadsWindow(activeOfflineUserId);
+  });
+  ipcMain.handle('edall:get-active-downloads', async event => {
+    assertDownloadsFrame(event);
+    return getActiveOfflineDownloads();
+  });
+  ipcMain.handle('edall:pause-download', async (event, id) => {
+    assertDownloadsFrame(event);
+    const job = offlineDownloadJobs.get(String(id || ''));
+    return job ? job.pause() : false;
+  });
+  ipcMain.handle('edall:resume-download', async (event, id) => {
+    assertDownloadsFrame(event);
+    const job = offlineDownloadJobs.get(String(id || ''));
+    return job ? job.resume() : false;
+  });
+  ipcMain.handle('edall:cancel-download', async (event, id) => {
+    assertDownloadsFrame(event);
+    const job = offlineDownloadJobs.get(String(id || ''));
+    return job ? job.cancel() : false;
   });
   ipcMain.handle('edall:restart-app', async event => {
-    assertMainFrame(event, true);
+    const isDownloadsWindow = downloadsWindowRef && !downloadsWindowRef.isDestroyed() && event.sender === downloadsWindowRef.webContents;
+    if (isDownloadsWindow) assertDownloadsFrame(event);
+    else assertMainFrame(event, true);
     app.relaunch();
     setTimeout(() => app.exit(0), 50);
     return true;
   });
   ipcMain.handle('edall:return-to-platform', async event => {
-    assertMainFrame(event, true);
-    try { await windowRef.loadURL(HOME); }
-    catch (_) { await showOffline(); }
+    assertDownloadsFrame(event);
+    if (downloadsWindowRef && !downloadsWindowRef.isDestroyed()) downloadsWindowRef.close();
     return true;
   });
     ipcMain.handle('edall:video-fullscreen', (event, enabled) => {

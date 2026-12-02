@@ -89,7 +89,7 @@ class OfflineLibrary {
     return manifest;
   }
 
-  async save({ userId, title, videoId, height, video, audio = null }) {
+  async save({ userId, title, videoId, height, video, audio = null, control = null, onProgress = null }) {
     await assertSafeStorageAvailable(this.safeStorage);
     if (!UUID_PATTERN.test(String(userId || ''))) throw new Error('A valid ED-ALL account is required.');
     if (!/^[a-zA-Z0-9_-]{11}$/.test(String(videoId))) throw new Error('Invalid video reference.');
@@ -112,8 +112,13 @@ class OfflineLibrary {
       .trim()
       .slice(0, 160) || 'ED-ALL lesson';
 
-    const encryptOne = async (role, reference) => {
-      const response = await this.fetchMedia(reference);
+    const expectedVideo = Number(video.sizeBytes) > 0 ? Number(video.sizeBytes) : null;
+    const expectedAudio = audio && Number(audio.sizeBytes) > 0 ? Number(audio.sizeBytes) : null;
+    const expectedTotal = expectedVideo && expectedAudio ? expectedVideo + expectedAudio : null;
+    let completedBeforeTrack = 0;
+    const encryptOne = async (role, reference, baseBytes = 0) => {
+      if (control && typeof control.checkpoint === 'function') await control.checkpoint();
+      const response = await this.fetchMedia(reference, control);
       if (!response || response.status !== 200 || !response.body) {
         if (response && response.body) discardBody(response.body);
         const status = response && Number.isFinite(Number(response.status)) ? Number(response.status) : 0;
@@ -141,16 +146,23 @@ class OfflineLibrary {
         source: response.body,
         filePath,
         safeStorage: this.safeStorage,
-        contentType: declaredType
+        contentType: declaredType,
+        control,
+        baseBytes,
+        totalBytes: expectedTotal,
+        onProgress: (bytesDownloaded, totalBytes) => {
+          if (typeof onProgress === 'function') onProgress({ bytesDownloaded, totalBytes, stage: role });
+        }
       });
       createdFiles.push(filePath);
       return descriptor;
     };
 
     try {
-      const videoDescriptor = await encryptOne('video', video);
+      const videoDescriptor = await encryptOne('video', video, 0);
+      completedBeforeTrack = videoDescriptor.totalBytes;
       let audioDescriptor = null;
-      if (audio) audioDescriptor = await encryptOne('audio', audio);
+      if (audio) audioDescriptor = await encryptOne('audio', audio, completedBeforeTrack);
 
       const manifest = {
         version: 2,
