@@ -90,7 +90,7 @@ test('Windows desktop bundle pins a current yt-dlp build and verifies native-too
 
 test('public Windows release rejects feature-branch or stale installer artifacts before download', () => {
   for (const marker of [
-    'Verify selected build run is the current successful main installer build',
+    'Verify selected or completed main build run is the current successful installer build',
     '.head_branch',
     '.head_sha',
     '.workflow_id',
