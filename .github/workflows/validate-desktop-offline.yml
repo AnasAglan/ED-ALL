@@ -26,7 +26,7 @@ jobs:
         run: |
           $ErrorActionPreference = 'Stop'
           foreach ($file in @(
-            'electron\main.cjs','electron\preload.cjs','electron\offline-library.cjs',
+            'electron\main.cjs','electron\preload.cjs','electron\updater.cjs','electron\updater.test.cjs','electron\offline-library.cjs',
             'electron\offline-vault.cjs','electron\safe-storage-adapter.cjs','electron\offline.js','electron\offline-start.js'
           )) {
             node --check $file
@@ -36,5 +36,5 @@ jobs:
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
-          node --test electron/offline-vault.test.cjs electron/offline-library.test.cjs electron/offline-installer-integration.test.cjs
+          node --test electron/offline-vault.test.cjs electron/offline-library.test.cjs electron/offline-installer-integration.test.cjs electron/updater.test.cjs
           if ($LASTEXITCODE -ne 0) { throw 'Encrypted offline desktop tests failed.' }
