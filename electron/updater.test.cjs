@@ -127,7 +127,9 @@ test('refuses an installer with an invalid SHA-256 digest and never runs it', as
 test('skips Windows updater in unpackaged, non-Windows execution', async () => {
   const updater = createDesktopUpdater({
     platform: 'linux',
-    app: { isPackaged: false, getVersion: () => '2.6.3' }
+    app: { isPackaged: false, getVersion: () => '2.6.3' },
+    dialog: { async showMessageBox() { throw new Error('must not prompt'); } },
+    net: { async fetch() { throw new Error('must not request network'); } }
   });
   assert.deepEqual(await updater.checkForUpdates(), { status: 'not-packaged-windows' });
 });
