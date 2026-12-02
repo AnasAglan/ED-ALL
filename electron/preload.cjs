@@ -34,6 +34,22 @@ if (process.isMainFrame && isPlatform) {
       ipcRenderer.invoke('edall:list-offline'),
     deleteOfflineDownload: (id) =>
       ipcRenderer.invoke('edall:delete-offline', id),
+    getActiveDownloads: () => ipcRenderer.invoke('edall:get-active-downloads'),
+    pauseDownload: (id) => ipcRenderer.invoke('edall:pause-download', id),
+    resumeDownload: (id) => ipcRenderer.invoke('edall:resume-download', id),
+    cancelDownload: (id) => ipcRenderer.invoke('edall:cancel-download', id),
+    onDownloadProgress: callback => {
+      if (typeof callback !== 'function') return () => {};
+      const handler = (_event, payload) => callback(payload);
+      ipcRenderer.on('edall:offline-download-update', handler);
+      return () => ipcRenderer.removeListener('edall:offline-download-update', handler);
+    },
+    onDownloadsRefresh: callback => {
+      if (typeof callback !== 'function') return () => {};
+      const handler = () => callback();
+      ipcRenderer.on('edall:offline-downloads-refresh', handler);
+      return () => ipcRenderer.removeListener('edall:offline-downloads-refresh', handler);
+    },
     returnToPlatform: () =>
       ipcRenderer.invoke('edall:return-to-platform'),
     restartApp: () => ipcRenderer.invoke('edall:restart-app')
