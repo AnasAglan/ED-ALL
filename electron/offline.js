@@ -12,12 +12,23 @@
   const speed = document.getElementById('speed');
   const count = document.getElementById('count');
   const quality = document.getElementById('quality');
+  const activeList = document.getElementById('activeDownloads');
+  const activeCount = document.getElementById('activeCount');
+  let activeItems = [];
+  let unsubscribeProgress = null;
+  let unsubscribeRefresh = null;
 
   let selected = null;
   let separateAudio = false;
   let syncTimer = null;
 
   const say = message => { status.textContent = String(message || ''); };
+  const formatSpeed = value => {
+    const bytes = Math.max(0, Number(value) || 0);
+    if (bytes < 1024) return Math.round(bytes) + ' B/s';
+    if (bytes < 1024 * 1024) return (bytes / 1024).toFixed(1) + ' KB/s';
+    return (bytes / (1024 * 1024)).toFixed(2) + ' MB/s';
+  };
   const formatSize = value => {
     const bytes = Number(value) || 0;
     if (bytes < 1024 * 1024) return Math.round(bytes / 1024) + ' KB';
@@ -142,6 +153,78 @@
     }
   }
 
+  function renderActiveDownloads(items) {
+    activeItems = Array.isArray(items) ? items.filter(item => ['preparing','downloading','paused'].includes(item.status)) : [];
+    activeList.replaceChildren();
+    activeCount.textContent = activeItems.length + ' تنزيل';
+    if (!activeItems.length) {
+      const empty = document.createElement('div');
+      empty.className = 'empty';
+      empty.textContent = 'لا توجد تنزيلات قيد التنفيذ حاليًا. ستظهر هنا تلقائيًا أثناء التنزيل.';
+      activeList.appendChild(empty);
+      return;
+    }
+    for (const item of activeItems) {
+      const card = document.createElement('article');
+      card.className = 'active-item';
+      const head = document.createElement('div');
+      head.className = 'active-head';
+      const heading = document.createElement('h3');
+      heading.textContent = item.title || 'فيديو ED-ALL';
+      const state = document.createElement('span');
+      state.className = 'active-state';
+      state.textContent = item.status === 'paused' ? 'متوقف مؤقتًا' : item.status === 'preparing' ? 'جارٍ التجهيز' : 'جارٍ التنزيل';
+      head.append(heading, state);
+      const track = document.createElement('div');
+      track.className = 'progress-track';
+      const fill = document.createElement('div');
+      fill.className = 'progress-fill';
+      fill.style.width = Number.isFinite(Number(item.percent)) ? Math.max(0, Math.min(100, Number(item.percent))) + '%' : '12%';
+      track.appendChild(fill);
+      const meta = document.createElement('div');
+      meta.className = 'progress-meta';
+      const downloaded = Number(item.bytesDownloaded) || 0;
+      const total = Number(item.totalBytes) || 0;
+      const size = document.createElement('span');
+      size.textContent = total > 0
+        ? formatSize(downloaded) + ' / ' + formatSize(total) + ' • ' + Math.max(0, Math.min(100, Number(item.percent) || 0)) + '%'
+        : formatSize(downloaded) + ' • جارٍ حساب الحجم';
+      const speedText = document.createElement('span');
+      speedText.textContent = formatSpeed(item.speedBytesPerSecond);
+      meta.append(size, speedText);
+      const controls = document.createElement('div');
+      controls.className = 'active-actions';
+      const toggle = document.createElement('button');
+      toggle.textContent = item.status === 'paused' ? 'استئناف' : 'إيقاف مؤقت';
+      toggle.addEventListener('click', async () => {
+        toggle.disabled = true;
+        try {
+          if (item.status === 'paused') await bridge.resumeDownload(item.id);
+          else await bridge.pauseDownload(item.id);
+        } catch (error) { say(error && error.message || 'تعذر التحكم في التنزيل.'); }
+        finally { toggle.disabled = false; }
+      });
+      const cancel = document.createElement('button');
+      cancel.className = 'danger';
+      cancel.textContent = 'إلغاء التنزيل';
+      cancel.addEventListener('click', async () => {
+        if (!confirm('هل تريد إلغاء هذا التنزيل وحذف الجزء غير المكتمل؟')) return;
+        cancel.disabled = true;
+        try { await bridge.cancelDownload(item.id); }
+        catch (error) { say(error && error.message || 'تعذر إلغاء التنزيل.'); cancel.disabled = false; }
+      });
+      controls.append(toggle, cancel);
+      card.append(head, track, meta, controls);
+      activeList.appendChild(card);
+    }
+  }
+
+  async function refreshActiveDownloads() {
+    if (!bridge || typeof bridge.getActiveDownloads !== 'function') return;
+    try { renderActiveDownloads(await bridge.getActiveDownloads()); }
+    catch (error) { say(error && error.message || 'تعذر قراءة التنزيلات الجارية.'); }
+  }
+
   async function refresh() {
     if (!bridge || typeof bridge.listOfflineDownloads !== 'function') {
       say('واجهة مكتبة التنزيلات غير متاحة في هذه الصفحة.');
@@ -159,6 +242,7 @@
     } finally {
       refreshButton.disabled = false;
     }
+    await refreshActiveDownloads();
   }
 
   video.addEventListener('playing', () => {
@@ -191,10 +275,18 @@
   video.addEventListener('volumechange', () => { audio.volume = video.volume; audio.muted = video.muted; });
   video.addEventListener('ended', () => { audio.pause(); if (syncTimer) clearInterval(syncTimer); syncTimer = null; });
   video.addEventListener('error', () => say('تعذر قراءة الملف المشفّر؛ قد يكون الملف ناقصاً أو تالفاً.'));
+  audio.addEventListener('waiting', () => {
+    // The video remains the master clock; never freeze the picture because audio buffers.
+  });
+  audio.addEventListener('canplay', () => {
+    if (!separateAudio || video.paused) return;
+    try { audio.currentTime = video.currentTime; } catch (_) {}
+    audio.play().catch(() => {});
+  });
   audio.addEventListener('error', () => {
     if (separateAudio) {
-      video.pause();
-      say('تعذر التحقق من المسار الصوتي المشفّر.');
+      audio.pause();
+      say('تعذر تشغيل المسار الصوتي؛ يستمر الفيديو ويمكن إعادة المحاولة.');
     }
   });
 
@@ -210,5 +302,20 @@
     }
   });
 
+  if (bridge && typeof bridge.onDownloadProgress === 'function') {
+    unsubscribeProgress = bridge.onDownloadProgress(item => {
+      if (item && ['completed','failed','cancelled'].includes(item.status)) {
+        refreshActiveDownloads();
+        refresh();
+      } else refreshActiveDownloads();
+    });
+  }
+  if (bridge && typeof bridge.onDownloadsRefresh === 'function') {
+    unsubscribeRefresh = bridge.onDownloadsRefresh(() => { refresh(); });
+  }
+  window.addEventListener('beforeunload', () => {
+    if (unsubscribeProgress) unsubscribeProgress();
+    if (unsubscribeRefresh) unsubscribeRefresh();
+  });
   refresh();
 })();
