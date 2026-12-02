@@ -1237,13 +1237,13 @@ jobs:
                       try {
                           if (videoPlayer.isPlaying() && audioPlayer.isPlaying()) {
                               int difference = audioPlayer.getCurrentPosition() - videoPlayer.getCurrentPosition();
-                              if (Math.abs(difference) > 180) {
+                              if (Math.abs(difference) > 650) {
                                   int target = Math.max(0, Math.min(videoPlayer.getCurrentPosition(), audioPlayer.getDuration()));
                                   audioPlayer.seekTo(target);
                               }
                           }
                       } catch (Exception ignored) {}
-                      mainHandler.postDelayed(this, 450);
+                      mainHandler.postDelayed(this, 800);
                   }
               };
           
@@ -1384,7 +1384,7 @@ jobs:
                               startWhenBothTracksReady();
                           });
                           audioPlayer.setOnErrorListener((player, what, extra) -> {
-                              showPlaybackError("تعذر تشغيل مسار الصوت المشفّر.");
+                              disableSeparateAudio("تعذر تحميل مسار الصوت؛ سيستمر تشغيل الفيديو.");
                               return true;
                           });
                           audioPlayer.setDataSource(audioSource);
@@ -1427,14 +1427,39 @@ jobs:
               private void startBothTracks() {
                   try {
                       if (videoPlayer != null && !videoPlayer.isPlaying()) videoPlayer.start();
-                      if (audioPlayer != null) {
-                          int position = videoPlayer == null ? 0 : videoPlayer.getCurrentPosition();
-                          if (Math.abs(audioPlayer.getCurrentPosition() - position) > 120) audioPlayer.seekTo(position);
-                          if (!audioPlayer.isPlaying()) audioPlayer.start();
-                      }
                   } catch (Exception error) {
-                      showPlaybackError("تعذر تشغيل مساري الصوت والصورة معًا.");
+                      showPlaybackError("تعذر تشغيل مسار الصورة المشفّر.");
+                      return;
                   }
+                  if (audioPlayer != null && hasSeparateAudio) {
+                      try {
+                          int position = videoPlayer == null ? 0 : videoPlayer.getCurrentPosition();
+                          if (Math.abs(audioPlayer.getCurrentPosition() - position) > 300) audioPlayer.seekTo(position);
+                          if (!audioPlayer.isPlaying()) audioPlayer.start();
+                      } catch (Exception error) {
+                          disableSeparateAudio("تعذر تشغيل مسار الصوت؛ سيستمر تشغيل الفيديو.");
+                      }
+                  }
+              }
+
+              private void disableSeparateAudio(String message) {
+                  hasSeparateAudio = false;
+                  audioPrepared = true;
+                  mainHandler.removeCallbacks(syncTracks);
+                  MediaPlayer oldPlayer = audioPlayer;
+                  audioPlayer = null;
+                  if (oldPlayer != null) {
+                      try { oldPlayer.setOnErrorListener(null); } catch (Exception ignored) {}
+                      try { oldPlayer.setOnPreparedListener(null); } catch (Exception ignored) {}
+                      try { oldPlayer.release(); } catch (Exception ignored) {}
+                  }
+                  OfflineMediaStore.EncryptedMediaDataSource oldSource = audioSource;
+                  audioSource = null;
+                  if (oldSource != null) try { oldSource.close(); } catch (Exception ignored) {}
+                  if (message != null && !message.isEmpty()) {
+                      Toast.makeText(this, message, Toast.LENGTH_LONG).show();
+                  }
+                  if (videoPrepared && !started) startWhenBothTracksReady();
               }
           
               private void pauseBothTracks() {
