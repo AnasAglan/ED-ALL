@@ -26,7 +26,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: edall-desktop-installer
+  group: edall-desktop-installer-${{ github.ref }}-${{ github.sha }}
   cancel-in-progress: false
 
 jobs:
