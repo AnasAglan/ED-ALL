@@ -544,9 +544,14 @@ jobs:
                       .getBytes(StandardCharsets.UTF_8);
               }
 
-              private static int readChunk(InputStream input, byte[] buffer) throws IOException {
+              private static int readChunk(
+                  InputStream input,
+                  byte[] buffer,
+                  DownloadControl control
+              ) throws IOException {
                   int total = 0;
                   while (total < buffer.length) {
+                      if (control != null) control.checkpoint();
                       int count = input.read(buffer, total, buffer.length - total);
                       if (count < 0) break;
                       if (count == 0) continue;
@@ -826,7 +831,7 @@ jobs:
                           int count;
                           while (true) {
                               if (control != null) control.checkpoint();
-                              count = readChunk(input, plainBuffer);
+                              count = readChunk(input, plainBuffer, control);
                               if (count <= 0) break;
                               if (control != null) control.checkpoint();
                               written += count;
@@ -1238,6 +1243,9 @@ jobs:
                   @Override public void run() {
                       if (stopped || !hasSeparateAudio || videoPlayer == null || audioPlayer == null) return;
                       try {
+                          if (videoPlayer.isPlaying() && !audioPlayer.isPlaying()) {
+                              try { audioPlayer.start(); } catch (Exception ignored) {}
+                          }
                           if (videoPlayer.isPlaying() && audioPlayer.isPlaying()) {
                               int difference = audioPlayer.getCurrentPosition() - videoPlayer.getCurrentPosition();
                               if (Math.abs(difference) > 650) {
