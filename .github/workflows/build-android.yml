@@ -1803,8 +1803,37 @@ jobs:
                       .build();
                   try (okhttp3.Response response = client.newCall(request).execute()) {
                       String raw = response.body() == null ? "{}" : response.body().string();
-                      JSONObject result = new JSONObject(raw);
-                      if (!response.isSuccessful() || !result.optBoolean("authorized", false)) return null;
+                      JSONObject result;
+                      try {
+                          result = new JSONObject(raw);
+                      } catch (Exception invalidJson) {
+                          if (response.code() >= 500) {
+                              throw new Exception("خدمة التحقق من صلاحية التنزيل غير متاحة مؤقتاً. حاول مجدداً بعد قليل.");
+                          }
+                          throw new Exception("استجابة خادم التحقق غير صالحة.");
+                      }
+                      if (!response.isSuccessful() || !result.optBoolean("authorized", false)) {
+                          String code = result.optString("code", "");
+                          if (response.code() == 401 || "INVALID_SESSION".equals(code)) {
+                              throw new Exception("انتهت جلسة ED-ALL. سجّل الدخول مجدداً ثم أعد المحاولة.");
+                          }
+                          if (response.code() == 403) {
+                              if ("LESSON_NOT_AVAILABLE".equals(code)) {
+                                  throw new Exception("هذا الدرس غير متاح لهذا الحساب.");
+                              }
+                              if ("VIDEO_NOT_ATTACHED".equals(code)) {
+                                  throw new Exception("رابط الفيديو غير مرتبط بهذا الدرس.");
+                              }
+                              throw new Exception(result.optString("error", "هذا الفيديو غير متاح للتنزيل لهذا الحساب أو المحاضرة."));
+                          }
+                          if (response.code() == 429) {
+                              throw new Exception("طلبات التحقق كثيرة حالياً. حاول مجدداً بعد قليل.");
+                          }
+                          if (response.code() >= 500) {
+                              throw new Exception("خدمة التحقق من صلاحية التنزيل غير متاحة مؤقتاً. حاول مجدداً بعد قليل.");
+                          }
+                          throw new Exception(result.optString("error", "تعذر التحقق من صلاحية تنزيل هذا الفيديو."));
+                      }
                       String authorizedUserId = result.optString("user_id", "");
                       if (!authorizedUserId.matches("(?i)[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}")) {
                           throw new Exception("الخادم لم يُرجع هوية الحساب المصرّح له.");
@@ -1827,7 +1856,7 @@ jobs:
                   if (callbackId == null || !callbackId.matches("[A-Za-z0-9_:-]{1,80}") ||
                       videoId == null || !videoId.matches("[A-Za-z0-9_-]{11}") ||
                       courseId == null || !courseId.matches("(?i)[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}") ||
-                      lessonId == null || !lessonId.matches("(?i)[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f3}-[0-9a-f]{12}")) {
+                      lessonId == null || !lessonId.matches("(?i)[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}")) {
                       JSONObject error = new JSONObject();
                       try { error.put("success", false); error.put("error", "طلب تنزيل غير صالح."); } catch (Exception ignored) {}
                       sendOfflineResult(callbackId, error.toString());
@@ -4590,6 +4619,9 @@ jobs:
               "Lovable Cloud backend support": 'host.endsWith(".lovable.cloud")' in bridge,
               "Production and Staging use isolated authorization Workers": "edall-offline-download-auth.anasaglan2011.workers.dev" in authorization and "edall-offline-download-auth-staging.anasaglan2011.workers.dev" in authorization,
               "Native authorization sends the caller JWT": '"Authorization", "Bearer " + accessToken' in authorization,
+              "Lesson UUID validation accepts canonical UUID variants": 'lessonId == null || !lessonId.matches' in bridge and '[89ab][0-9a-f]{3}-[0-9a-f]{12}' in bridge and '[89ab][0-9a-f3}' not in bridge,
+              "Expired sessions are distinguished from entitlement denials": '"INVALID_SESSION".equals(code)' in authorization and 'انتهت جلسة ED-ALL' in authorization,
+              "Temporary authorization failures are shown clearly": 'response.code() >= 500' in authorization and 'غير متاحة مؤقتاً' in authorization,
               "Native Worker request does not send a client backend key": "functions/v1/authorize-offline-download" not in authorization and 'header("apikey", publishableKey)' not in authorization,
               "Supabase publishable key stays isolated to Auth identity verification": 'header("apikey", publishableKey)' in bridge,
               "Chunked versioned encrypted format": '"video-chunked-v2"' in store and '"EDALL02"' in store,
