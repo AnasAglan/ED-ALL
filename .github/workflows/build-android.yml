@@ -795,7 +795,10 @@ jobs:
                       .build();
 
                   Call call = HTTP.newCall(request);
-                  if (control != null) control.setActiveCall(call);
+                  if (control != null) {
+                      control.setActiveCall(call);
+                      control.checkpoint();
+                  }
                   try (Response response = call.execute()) {
                       if (!response.isSuccessful()) {
                           throw new Exception("YouTube stream download failed (HTTP " + response.code() + ").");
