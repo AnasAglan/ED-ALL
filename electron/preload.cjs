@@ -43,7 +43,7 @@ if (process.isMainFrame && isPlatform) {
   installNativeDownloadsShortcut();
   contextBridge.exposeInMainWorld('edallDesktop', Object.freeze({
     isDesktop: true,
-    version: '2.6.3',
+    version: '2.6.4',
     getYoutubeFormats: (id, force = false) =>
       ipcRenderer.invoke('edall:formats', id, force === true),
     setVideoFullscreen: (enabled) =>
@@ -63,7 +63,7 @@ if (process.isMainFrame && isPlatform) {
 } else if (process.isMainFrame && isOfflinePage) {
   contextBridge.exposeInMainWorld('edallDesktop', Object.freeze({
     isDesktop: true,
-    version: '2.6.3',
+    version: '2.6.4',
     listOfflineDownloads: () =>
       ipcRenderer.invoke('edall:list-offline'),
     deleteOfflineDownload: (id) =>
@@ -91,7 +91,7 @@ if (process.isMainFrame && isPlatform) {
 } else if (process.isMainFrame && isOfflineStartPage) {
   contextBridge.exposeInMainWorld('edallDesktop', Object.freeze({
     isDesktop: true,
-    version: '2.6.3',
+    version: '2.6.4',
     openSavedDownloads: () => ipcRenderer.invoke('edall:show-saved-downloads'),
     restartApp: () => ipcRenderer.invoke('edall:restart-app')
   }));
