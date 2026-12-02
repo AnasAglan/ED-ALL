@@ -58,29 +58,36 @@ async function encryptMediaStream({ source, filePath, safeStorage, contentType, 
 
   const writeChunk = async plain => {
     if (!plain.length) return;
-    const nonce = crypto.randomBytes(NONCE_BYTES);
-    const cipher = crypto.createCipheriv('aes-256-gcm', key, nonce);
-    const encrypted = Buffer.concat([cipher.update(plain), cipher.final()]);
-    const tag = cipher.getAuthTag();
-    const length = Buffer.alloc(4);
-    length.writeUInt32BE(encrypted.length, 0);
+    // The input buffer is owned by the stream producer. Encrypt and wipe a
+    // private copy so callers can safely reuse or verify their source bytes.
+    const plaintext = Buffer.from(plain);
+    let encrypted;
+    try {
+      const nonce = crypto.randomBytes(NONCE_BYTES);
+      const cipher = crypto.createCipheriv('aes-256-gcm', key, nonce);
+      encrypted = Buffer.concat([cipher.update(plaintext), cipher.final()]);
+      const tag = cipher.getAuthTag();
+      const length = Buffer.alloc(4);
+      length.writeUInt32BE(encrypted.length, 0);
 
-    await writeBuffer(handle, length);
-    await writeBuffer(handle, nonce);
-    await writeBuffer(handle, tag);
-    await writeBuffer(handle, encrypted);
+      await writeBuffer(handle, length);
+      await writeBuffer(handle, nonce);
+      await writeBuffer(handle, tag);
+      await writeBuffer(handle, encrypted);
 
-    chunks.push({
-      offset: fileOffset,
-      plainOffset,
-      plainLength: plain.length,
-      cipherLength: encrypted.length
-    });
-    fileOffset += RECORD_HEADER_BYTES + encrypted.length;
-    plainOffset += plain.length;
-    if (typeof onProgress === 'function') onProgress(Number(baseBytes || 0) + plainOffset, Number.isFinite(Number(totalBytes)) && Number(totalBytes) > 0 ? Number(totalBytes) : null);
-    encrypted.fill(0);
-    plain.fill(0);
+      chunks.push({
+        offset: fileOffset,
+        plainOffset,
+        plainLength: plaintext.length,
+        cipherLength: encrypted.length
+      });
+      fileOffset += RECORD_HEADER_BYTES + encrypted.length;
+      plainOffset += plaintext.length;
+      if (typeof onProgress === 'function') onProgress(Number(baseBytes || 0) + plainOffset, Number.isFinite(Number(totalBytes)) && Number(totalBytes) > 0 ? Number(totalBytes) : null);
+    } finally {
+      if (encrypted) encrypted.fill(0);
+      plaintext.fill(0);
+    }
   };
 
   try {
