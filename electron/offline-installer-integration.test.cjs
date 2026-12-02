@@ -95,7 +95,7 @@ test('public Windows release rejects feature-branch or stale installer artifacts
     '.head_sha',
     '.workflow_id',
     'actions/runs/$BUILD_RUN_ID/artifacts',
-    'EdAll-Desktop-Installer-v2.6.3',
+    'EdAll-Desktop-Installer-v2.6.4',
     'expired'
   ]) assert.ok(publishWorkflow.includes(marker), `release gate is missing ${marker}`);
 });
