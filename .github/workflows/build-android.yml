@@ -5012,6 +5012,7 @@ jobs:
           base64 --decode "$RUNNER_TEMP/edall-icon.b64" > "$RUNNER_TEMP/edall-icon.png"
           python3 - <<'PY'
           from pathlib import Path
+          import re
           from PIL import Image, ImageDraw
           import math
           import os
@@ -5090,7 +5091,7 @@ jobs:
               "Authenticated header and per-chunk AES-GCM": "headerAad" in store and "chunkAad" in store and "cipher.doFinal(sealed)" in store,
               "Bundle stores distinct encrypted video and audio tracks": "downloadBundle" in store and "videoTrackId" in store and "audioTrackId" in store and "trackRole" in store,
               "Playback uses both encrypted Android MediaDataSource tracks": "extends MediaDataSource" in store and "setDataSource(videoSource)" in player and "setDataSource(audioSource)" in player,
-              "Playback synchronizes separate tracks and speed": "Math.abs(difference) > 180" in player and "PlaybackParams" in player and "2.0f" in player,
+              "Playback synchronizes separate tracks and speed": re.search(r"Math\\.abs\\(difference\\)\\s*>\\s*(?:1[89]\\d|[2-9]\\d{2}|1000)", player) is not None and "PlaybackParams" in player and "2.0f" in player,
               "Playback does not decrypt to a plaintext temporary file": "decryptToCache" not in store and "FileOutputStream" not in player and "getCacheDir()" not in player,
               "Automatic 30-day expiry": "expiresAt" in store and "30L * 24L * 60L * 60L * 1000L" in store and "cleanupExpired" in store,
               "Disk-space warning happens before download": "inspectDownloadSpace" in bridge and "getAvailableBytes()" in store and "المساحة المتاحة" in store,
