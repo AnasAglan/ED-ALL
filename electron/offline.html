@@ -3,42 +3,63 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<title>EdAll - التنزيلات المشفرة</title>
+<meta name="color-scheme" content="dark">
+<title>ED-ALL — التنزيلات المحفوظة</title>
 <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'self'; media-src edmedia:; font-src 'self'">
 <style>
-:root{color-scheme:dark;font-family:"Segoe UI",Tahoma,sans-serif;background:#0f1115;color:#f2f3f5}
+:root{color-scheme:dark;font-family:"Segoe UI",Tahoma,sans-serif;background:#0b1220;color:#eef3fa;--panel:#142137;--panel-2:#192a43;--line:rgba(148,163,184,.2);--muted:#a8b7ce;--blue:#3b82f6;--blue-2:#2563eb;--red:#f87171}
 *{box-sizing:border-box}
-body{margin:0;min-height:100vh;background:#0f1115;color:#f2f3f5}
-header{display:flex;align-items:center;justify-content:space-between;gap:16px;flex-wrap:wrap;padding:18px max(18px,calc((100vw - 1050px)/2));border-bottom:1px solid #2b303a;background:#141820}
-h1{font-size:20px;margin:0 0 4px}
-.sub{font-size:13px;color:#aab3c1}
-.actions{display:flex;gap:8px;flex-wrap:wrap}
-button{border:1px solid #414b5b;border-radius:9px;background:#202735;color:#f5f7fa;padding:9px 13px;font:inherit;cursor:pointer}
-button:hover{background:#2b3749}
-button:disabled{opacity:.55;cursor:wait}
-main{max-width:1050px;margin:0 auto;padding:24px 18px}
-.notice{padding:12px 14px;border:1px solid #354253;border-radius:10px;color:#bdc7d5;background:#151c26;line-height:1.6;font-size:13px;margin-bottom:18px}
-.layout{display:grid;grid-template-columns:minmax(260px,360px) minmax(0,1fr);gap:18px}
-.list{display:flex;flex-direction:column;gap:10px}
-.item{padding:14px;border:1px solid #303846;border-radius:12px;background:#171d26}
-.item h3{font-size:15px;margin:0 0 7px;overflow-wrap:anywhere}
-.meta{font-size:12px;color:#aab3c1;line-height:1.7;margin-bottom:10px}
+body{margin:0;min-height:100vh;background:radial-gradient(ellipse at 85% 0,#19395f 0,transparent 35%),linear-gradient(145deg,#0b1220,#101b2c 70%,#0b1422);color:#eef3fa}
+button,select{font:inherit}
+header{position:sticky;top:0;z-index:4;display:flex;align-items:center;justify-content:space-between;gap:16px;flex-wrap:wrap;padding:16px max(18px,calc((100vw - 1180px)/2));border-bottom:1px solid var(--line);background:rgba(12,21,35,.9);backdrop-filter:blur(14px)}
+.brand{display:flex;align-items:center;gap:12px}
+.logo{width:44px;height:44px;display:grid;place-items:center;border-radius:14px;background:linear-gradient(135deg,#3b82f6,#1d4ed8);font-weight:900;font-size:19px;box-shadow:0 8px 22px rgba(37,99,235,.22)}
+h1{font-size:19px;margin:0 0 4px}
+.sub{font-size:12px;color:var(--muted)}
+.actions{display:flex;gap:9px;flex-wrap:wrap}
+button,select{border:1px solid var(--line);border-radius:11px;background:#1a2a42;color:#eef3fa;padding:10px 14px;cursor:pointer;transition:background .16s,border-color .16s}
+button:hover{background:#243a59;border-color:rgba(96,165,250,.5)}
+button:disabled{opacity:.5;cursor:wait}
+.primary{background:var(--blue-2);border-color:#3b82f6}
+.primary:hover{background:#1d4ed8}
+.danger{color:#fecaca}
+main{max-width:1180px;margin:0 auto;padding:24px 18px 42px}
+.notice{display:flex;align-items:flex-start;gap:12px;padding:15px 17px;border:1px solid rgba(59,130,246,.26);border-radius:15px;background:rgba(30,64,112,.25);color:#bfd6f7;line-height:1.75;font-size:13px;margin-bottom:20px}
+.notice-icon{width:29px;height:29px;flex:none;display:grid;place-items:center;border-radius:10px;background:rgba(59,130,246,.16);color:#93c5fd}
+.layout{display:grid;grid-template-columns:minmax(275px,370px) minmax(0,1fr);gap:18px;align-items:start}
+.section-title{display:flex;align-items:center;justify-content:space-between;gap:10px;margin:0 0 12px}
+.section-title h2{font-size:15px;margin:0}
+.count{font-size:12px;color:var(--muted)}
+.list{display:flex;flex-direction:column;gap:11px}
+.item{padding:15px;border:1px solid var(--line);border-radius:17px;background:linear-gradient(150deg,rgba(25,42,66,.97),rgba(17,29,47,.97));box-shadow:0 10px 24px rgba(0,0,0,.11)}
+.item.selected{border-color:rgba(59,130,246,.7);box-shadow:0 0 0 1px rgba(59,130,246,.13),0 12px 30px rgba(0,0,0,.16)}
+.item h3{font-size:14px;line-height:1.55;margin:0 0 7px;overflow-wrap:anywhere}
+.meta{font-size:11px;color:var(--muted);line-height:1.8;margin-bottom:12px}
+.chips{display:flex;gap:6px;flex-wrap:wrap;margin-bottom:12px}
+.chip{font-size:10px;border:1px solid var(--line);border-radius:999px;padding:4px 8px;color:#cbd8e9;background:rgba(15,23,42,.48)}
 .item-actions{display:flex;gap:8px}
-.primary{background:#1769d2;border-color:#287de8}
-.danger{color:#ffaaaa}
-.viewer{padding:14px;border:1px solid #303846;border-radius:12px;background:#171d26;min-height:220px}
-.viewer h2{font-size:16px;margin:0 0 12px}
-video{display:block;width:100%;max-height:65vh;background:#000;border-radius:9px}
-.empty{padding:28px 14px;border:1px dashed #394556;border-radius:12px;color:#aab3c1;text-align:center;line-height:1.7}
-#status{min-height:24px;color:#9fc5ff;font-size:13px;margin-top:12px}
-@media(max-width:760px){.layout{grid-template-columns:1fr}.viewer{order:-1}header{align-items:flex-start}}
+.item-actions button{flex:1;padding:9px 10px;font-size:12px}
+.viewer{padding:17px;border:1px solid var(--line);border-radius:20px;background:linear-gradient(150deg,rgba(23,39,62,.97),rgba(15,26,43,.97));box-shadow:0 14px 34px rgba(0,0,0,.18);min-height:360px}
+.viewer-head{display:flex;justify-content:space-between;align-items:flex-start;gap:12px;margin-bottom:13px;flex-wrap:wrap}
+.viewer h2{font-size:17px;line-height:1.5;margin:0 0 5px}
+.viewer-sub{font-size:12px;color:var(--muted)}
+.quality-lock{padding:6px 10px;border:1px solid rgba(59,130,246,.35);border-radius:999px;background:rgba(37,99,235,.12);color:#bfdbfe;font-size:11px;white-space:nowrap}
+video{display:block;width:100%;max-height:64vh;aspect-ratio:16/9;background:#000;border-radius:13px;border:1px solid rgba(255,255,255,.06)}
+.player-controls{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;padding:13px 2px 4px}
+.speed-control{display:flex;align-items:center;gap:8px;color:var(--muted);font-size:12px}
+.speed-control select{padding:8px 12px;min-width:92px}
+#status{min-height:24px;color:#a8caff;font-size:12px;margin-top:10px;line-height:1.65}
+.empty{padding:28px 16px;border:1px dashed rgba(148,163,184,.3);border-radius:15px;color:var(--muted);text-align:center;line-height:1.8;background:rgba(15,23,42,.25)}
+.small-note{font-size:11px;color:var(--muted);margin-top:10px;line-height:1.7}
+@media(max-width:820px){.layout{grid-template-columns:1fr}.viewer{order:-1}.viewer{min-height:0}}
+@media(max-width:540px){header{align-items:flex-start}.actions{width:100%}.actions button{flex:1}main{padding:16px 12px 30px}.viewer{padding:12px}.viewer-head{display:block}.quality-lock{display:inline-flex;margin-top:8px}}
 </style>
 </head>
 <body>
 <header>
-  <div>
-    <h1>التنزيلات المحفوظة مشفّرة</h1>
-    <div class="sub">ED-ALL Desktop • Encrypted offline library</div>
+  <div class="brand">
+    <div class="logo">ED</div>
+    <div><h1>التنزيلات المحفوظة</h1><div class="sub">مكتبتك التعليمية على هذا الجهاز</div></div>
   </div>
   <div class="actions">
     <button id="refresh">تحديث القائمة</button>
@@ -47,17 +68,35 @@ video{display:block;width:100%;max-height:65vh;background:#000;border-radius:9px
 </header>
 <main>
   <div class="notice">
-    تُحفظ الملفات مشفّرة على الجهاز، ويُحمى مفتاحها بواسطة تخزين نظام التشغيل لحساب Windows الحالي.
-    لا يتم إنشاء ملفات فيديو مؤقتة غير مشفّرة. هذه حماية للملفات أثناء التخزين وليست DRM غير قابل للتجاوز.
+    <div class="notice-icon">✓</div>
+    <div>تُحفظ الصورة والصوت في مسارين منفصلين ومشفّرين داخل مساحة التطبيق الخاصة. تُحمى مفاتيح التشفير بواسطة تخزين Windows الآمن، وتنتهي صلاحية التنزيل تلقائيًا بعد 30 يومًا.</div>
   </div>
   <div class="layout">
     <section>
+      <div class="section-title"><h2>دروسك المحفوظة</h2><span id="count" class="count">—</span></div>
       <div id="downloads" class="list" aria-live="polite"></div>
     </section>
     <section class="viewer">
-      <h2 id="nowPlaying">اختر درساً محفوظاً لتشغيله</h2>
+      <div class="viewer-head">
+        <div><h2 id="nowPlaying">اختر درسًا محفوظًا لتشغيله</h2><div class="viewer-sub">مشغّل التنزيلات</div></div>
+        <span id="quality" class="quality-lock">الجودة الأصلية للتنزيل</span>
+      </div>
       <video id="video" controls playsinline preload="metadata"></video>
       <audio id="audio" hidden preload="auto"></audio>
+      <div class="player-controls">
+        <label class="speed-control" for="speed"><span>سرعة التشغيل</span>
+          <select id="speed" aria-label="سرعة التشغيل">
+            <option value="0.5">0.5×</option>
+            <option value="0.75">0.75×</option>
+            <option value="1" selected>1×</option>
+            <option value="1.25">1.25×</option>
+            <option value="1.5">1.5×</option>
+            <option value="1.75">1.75×</option>
+            <option value="2">2×</option>
+          </select>
+        </label>
+        <span class="small-note">جودة التشغيل ثابتة على الجودة التي اخترتها عند التنزيل.</span>
+      </div>
       <div id="status" role="status" aria-live="polite"></div>
     </section>
   </div>

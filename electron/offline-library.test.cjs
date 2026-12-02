@@ -254,6 +254,36 @@ test('requires a valid account ID before saving or listing offline media', async
   await assert.rejects(() => library.list(), /valid ED-ALL account/);
 });
 
+test('automatically removes offline downloads after 30 days and reports duplicate videos', async t => {
+  const bytes = Buffer.from('ttl-video-data'.repeat(1000));
+  const library = await createLibrary(t, async reference => ({
+    status: 200,
+    contentType: reference.mimeType,
+    body: Readable.from([bytes])
+  }));
+  const saved = await library.save({
+    userId: USER_A,
+    title: 'Thirty day lesson',
+    videoId: 'abcdefghijk',
+    height: 720,
+    video: { url: 'video-token', mimeType: 'video/mp4' },
+    audio: { url: 'audio-token', mimeType: 'audio/mp4' }
+  });
+  assert.equal((await library.findByVideoId(USER_A, 'abcdefghijk')).id, saved.id);
+  assert.ok(Date.parse(saved.expiresAt) > Date.now());
+  const manifest = await library.readManifest(saved.id);
+  manifest.createdAt = new Date(Date.now() - 31 * 24 * 60 * 60 * 1000).toISOString();
+  manifest.expiresAt = new Date(Date.now() - 1).toISOString();
+  const encrypted = Buffer.from(await require('./safe-storage-adapter.cjs').safeStorageEncryptString(
+    library.safeStorage, JSON.stringify(manifest)
+  )).toString('base64');
+  await fs.writeFile(library.manifestPath(saved.id), encrypted);
+  assert.equal(await library.purgeExpired(), 1);
+  assert.deepEqual(await library.list(USER_A), []);
+  assert.equal(await library.findByVideoId(USER_A, 'abcdefghijk'), null);
+  await assert.rejects(() => library.createResponse(saved.id, 'video', undefined, USER_A));
+});
+
 test('persists the last authorized ED-ALL account only inside OS-protected storage', async t => {
   const library = await createLibrary(t, async () => ({
     status: 200,

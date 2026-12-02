@@ -7,12 +7,14 @@ on:
       - main
     paths:
       - '.github/workflows/build-android.yml'
+      - 'android/**'
   push:
     branches:
       - main
       - master
     paths:
       - '.github/workflows/build-android.yml'
+      - 'android/**'
 
 permissions:
   contents: write
@@ -135,7 +137,7 @@ jobs:
                   minSdk 24
                   targetSdk 34
                   versionCode ciVersionCode
-                  versionName "3.2.${ciRunNum}"
+                  versionName "3.3.${ciRunNum}"
 
                   testInstrumentationRunner "androidx.test.runner.AndroidJUnitRunner"
               }
@@ -158,7 +160,7 @@ jobs:
               implementation 'androidx.appcompat:appcompat:1.6.1'
               implementation 'androidx.core:core:1.12.0'
               implementation 'com.squareup.okhttp3:okhttp:4.12.0'
-              implementation 'com.github.TeamNewPipe:NewPipeExtractor:v0.26.5'
+              implementation 'com.github.TeamNewPipe:NewPipeExtractor:v0.27.1'
           }
           EOF
 
@@ -196,6 +198,7 @@ jobs:
           <manifest xmlns:android="http://schemas.android.com/apk/res/android">
               <uses-permission android:name="android.permission.INTERNET" />
               <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
+              <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
 
               <application
                   android:allowBackup="true"
@@ -219,6 +222,19 @@ jobs:
                       android:name=".OfflinePlayerActivity"
                       android:exported="false"
                       android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboardHidden" />
+                  <activity
+                      android:name=".OfflineLibraryActivity"
+                      android:exported="false"
+                      android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboardHidden" />
+                  <provider
+                      android:name="androidx.core.content.FileProvider"
+                      android:authorities="${applicationId}.fileprovider"
+                      android:exported="false"
+                      android:grantUriPermissions="true">
+                      <meta-data
+                          android:name="android.support.FILE_PROVIDER_PATHS"
+                          android:resource="@xml/update_paths" />
+                  </provider>
               </application>
           </manifest>
           EOF
@@ -389,6 +405,62 @@ jobs:
                   return directory;
               }
 
+              private static File bundleFile(Context context, String id) throws Exception {
+                  if (id == null || !id.matches("(?i)[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}")) {
+                      throw new Exception("معرّف تنزيل غير صالح.");
+                  }
+                  return new File(root(context), id + ".bundle");
+              }
+
+              private static void deleteTrack(Context context, String id) {
+                  if (id == null || !id.matches("(?i)[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}")) return;
+                  try {
+                      File directory = root(context);
+                      for (String suffix : new String[]{".edv", ".partial", ".json", ".json.partial"}) {
+                          new File(directory, id + suffix).delete();
+                      }
+                  } catch (Exception ignored) {}
+              }
+
+              public static void cleanupExpired(Context context) {
+                  try {
+                      File directory = root(context);
+                      long now = System.currentTimeMillis();
+                      File[] bundles = directory.listFiles((dir, name) -> name.endsWith(".bundle"));
+                      if (bundles != null) for (File file : bundles) {
+                          try {
+                              JSONObject item = readMetadata(file);
+                              long expiresAt = item.optLong("expiresAt", item.optLong("createdAt", 0L) + 30L * 24L * 60L * 60L * 1000L);
+                              if (expiresAt <= now) delete(context, item.optString("id"), item.optString("userId"));
+                          } catch (Exception invalid) { file.delete(); }
+                      }
+                      File[] metadata = directory.listFiles((dir, name) -> name.endsWith(".json"));
+                      if (metadata != null) for (File file : metadata) {
+                          try {
+                              JSONObject item = readMetadata(file);
+                              String bundleId = item.optString("bundleId");
+                              if (bundleId.length() > 0) {
+                                  if (!new File(directory, bundleId + ".bundle").isFile()) {
+                                      // Remove an orphaned encrypted track left if the app was
+                                      // interrupted before the video/audio bundle manifest committed.
+                                      deleteTrack(context, item.optString("id"));
+                                  }
+                                  continue;
+                              }
+                              long expiresAt = item.optLong("createdAt", 0L) + 30L * 24L * 60L * 60L * 1000L;
+                              if (expiresAt <= now) deleteTrack(context, item.optString("id"));
+                          } catch (Exception ignored) {}
+                      }
+                  } catch (Exception ignored) {}
+              }
+
+              public static JSONObject findByVideoId(Context context, String userId, String videoId) throws Exception {
+                  for (JSONObject item : list(context, userId)) {
+                      if (videoId.equals(item.optString("videoId"))) return item;
+                  }
+                  return null;
+              }
+
               private static SecretKey encryptionKey() throws Exception {
                   KeyStore store = KeyStore.getInstance("AndroidKeyStore");
                   store.load(null);
@@ -429,13 +501,174 @@ jobs:
                   return total;
               }
 
-              public static JSONObject download(
+              private static long estimateContentLength(String streamUrl) {
+                  try {
+                      Request head = new Request.Builder().url(streamUrl).head()
+                          .header("User-Agent", "Mozilla/5.0 (Linux; Android 14; Mobile) AppleWebKit/537.36 Chrome/128.0.0.0 Mobile Safari/537.36")
+                          .build();
+                      try (Response response = HTTP.newCall(head).execute()) {
+                          if (response.isSuccessful() && response.header("Content-Length") != null) {
+                              long length = Long.parseLong(response.header("Content-Length"));
+                              if (length > 0) return length;
+                          }
+                      }
+                  } catch (Exception ignored) {}
+                  try {
+                      Request range = new Request.Builder().url(streamUrl).get()
+                          .header("Range", "bytes=0-0")
+                          .header("User-Agent", "Mozilla/5.0 (Linux; Android 14; Mobile) AppleWebKit/537.36 Chrome/128.0.0.0 Mobile Safari/537.36")
+                          .build();
+                      try (Response response = HTTP.newCall(range).execute()) {
+                          String contentRange = response.header("Content-Range", "");
+                          java.util.regex.Matcher matcher =
+                              java.util.regex.Pattern.compile("^bytes\\s+0-0/(\\d+)$", java.util.regex.Pattern.CASE_INSENSITIVE)
+                                  .matcher(contentRange);
+                          if (response.isSuccessful() && matcher.matches()) return Long.parseLong(matcher.group(1));
+                      }
+                  } catch (Exception ignored) {}
+                  return -1L;
+              }
+
+              public static JSONObject inspectDownloadSpace(Context context, String videoUrl, String audioUrl) throws Exception {
+                  File directory = root(context);
+                  StatFs stats = new StatFs(directory.getAbsolutePath());
+                  long available = stats.getAvailableBytes();
+                  long videoBytes = estimateContentLength(videoUrl);
+                  long audioBytes = estimateContentLength(audioUrl);
+                  long estimate = (videoBytes > 0 ? videoBytes : 0L) + (audioBytes > 0 ? audioBytes : 0L);
+                  long required = estimate > 0
+                      ? (long) Math.ceil(estimate * 1.15d) + 64L * 1024L * 1024L
+                      : 512L * 1024L * 1024L;
+                  if (videoBytes > MAX_DOWNLOAD_BYTES || audioBytes > MAX_DOWNLOAD_BYTES) {
+                      throw new Exception("حجم أحد مساري الفيديو أو الصوت يتجاوز حد التنزيل البالغ 2 جيجابايت.");
+                  }
+                  if (available < required) {
+                      throw new Exception(
+                          "مساحة التخزين غير كافية لهذا التنزيل. المساحة المتاحة: " +
+                          String.format(java.util.Locale.ROOT, "%.2f", available / (1024d * 1024d * 1024d)) +
+                          " GB، والمساحة المطلوبة المقدرة مع هامش أمان: " +
+                          String.format(java.util.Locale.ROOT, "%.2f", required / (1024d * 1024d * 1024d)) +
+                          " GB. احذف بعض الملفات أو اختر جودة أقل ثم أعد المحاولة."
+                      );
+                  }
+                  JSONObject result = new JSONObject();
+                  result.put("availableBytes", available);
+                  result.put("estimatedBytes", estimate > 0 ? estimate : JSONObject.NULL);
+                  result.put("requiredBytes", required);
+                  result.put("sizeKnown", estimate > 0);
+                  return result;
+              }
+
+              public static JSONObject downloadBundle(
                   Context context,
                   String userId,
                   String videoId,
                   String title,
                   int height,
-                  String streamUrl
+                  String videoUrl,
+                  String audioUrl
+              ) throws Exception {
+                  if (userId == null || !userId.matches("(?i)[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}")) {
+                      throw new Exception("تعذر ربط الفيديو بالحساب الحالي.");
+                  }
+                  if (videoId == null || !videoId.matches("[A-Za-z0-9_-]{11}")) {
+                      throw new Exception("معرّف فيديو غير صالح.");
+                  }
+                  if (audioUrl == null || audioUrl.trim().isEmpty()) {
+                      throw new Exception("لم يتم العثور على مسار صوت مستقل لهذا الفيديو.");
+                  }
+                  inspectDownloadSpace(context, videoUrl, audioUrl);
+                  String bundleId = UUID.randomUUID().toString();
+                  JSONObject videoTrack = null;
+                  JSONObject audioTrack = null;
+                  try {
+                      videoTrack = downloadTrack(context, userId, videoId, title, height, videoUrl, "video", bundleId);
+                      audioTrack = downloadTrack(context, userId, videoId, title, height, audioUrl, "audio", bundleId);
+                      long now = System.currentTimeMillis();
+                      JSONObject bundle = new JSONObject();
+                      bundle.put("id", bundleId);
+                      bundle.put("userId", userId);
+                      bundle.put("videoId", videoId);
+                      bundle.put("title", title == null || title.trim().isEmpty() ? "ED-ALL video" : title.trim());
+                      bundle.put("height", height);
+                      bundle.put("videoTrackId", videoTrack.getString("id"));
+                      bundle.put("audioTrackId", audioTrack.getString("id"));
+                      bundle.put("sizeBytes", videoTrack.optLong("sizeBytes", 0L) + audioTrack.optLong("sizeBytes", 0L));
+                      bundle.put("createdAt", now);
+                      bundle.put("expiresAt", now + 30L * 24L * 60L * 60L * 1000L);
+                      bundle.put("hasSeparateAudio", true);
+                      bundle.put("format", "dual-track-v1");
+                      File directory = root(context);
+                      File target = new File(directory, bundleId + ".bundle");
+                      File temporary = new File(directory, bundleId + ".bundle.partial");
+                      try (FileOutputStream output = new FileOutputStream(temporary)) {
+                          output.write(bundle.toString().getBytes(StandardCharsets.UTF_8));
+                          output.getFD().sync();
+                      }
+                      if (!temporary.renameTo(target)) throw new Exception("تعذر حفظ بيانات التنزيل.");
+                      rememberAccount(context, userId);
+                      return bundle;
+                  } catch (Exception error) {
+                      if (videoTrack != null) deleteTrack(context, videoTrack.optString("id"));
+                      if (audioTrack != null) deleteTrack(context, audioTrack.optString("id"));
+                      new File(root(context), bundleId + ".bundle").delete();
+                      new File(root(context), bundleId + ".bundle.partial").delete();
+                      throw error;
+                  }
+              }
+
+              public static void rememberAccount(Context context, String userId) throws Exception {
+                  if (userId == null || !userId.matches("(?i)[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}")) throw new Exception("هوية حساب غير صالحة.");
+                  Cipher cipher = Cipher.getInstance("AES/GCM/NoPadding");
+                  cipher.init(Cipher.ENCRYPT_MODE, encryptionKey());
+                  cipher.updateAAD("EDALL_OFFLINE_ACCOUNT_V1".getBytes(StandardCharsets.UTF_8));
+                  byte[] encrypted = cipher.doFinal(userId.getBytes(StandardCharsets.UTF_8));
+                  File directory = root(context);
+                  File temporary = new File(directory, "last-account.bin.partial");
+                  File target = new File(directory, "last-account.bin");
+                  try (FileOutputStream output = new FileOutputStream(temporary)) {
+                      output.write(cipher.getIV());
+                      output.write(encrypted);
+                      output.getFD().sync();
+                  }
+                  if (!temporary.renameTo(target)) {
+                      temporary.delete();
+                      throw new Exception("تعذر حفظ هوية الحساب لهذا الجهاز.");
+                  }
+                  Arrays.fill(encrypted, (byte) 0);
+              }
+
+              public static String getRememberedAccount(Context context) {
+                  try {
+                      File file = new File(root(context), "last-account.bin");
+                      if (!file.isFile()) return null;
+                      try (FileInputStream input = new FileInputStream(file);
+                           ByteArrayOutputStream bytes = new ByteArrayOutputStream()) {
+                          byte[] buffer = new byte[256];
+                          int count;
+                          while ((count = input.read(buffer)) != -1) bytes.write(buffer, 0, count);
+                          byte[] saved = bytes.toByteArray();
+                          if (saved.length <= IV_LENGTH + TAG_LENGTH) return null;
+                          byte[] iv = Arrays.copyOfRange(saved, 0, IV_LENGTH);
+                          byte[] encrypted = Arrays.copyOfRange(saved, IV_LENGTH, saved.length);
+                          Cipher cipher = Cipher.getInstance("AES/GCM/NoPadding");
+                          cipher.init(Cipher.DECRYPT_MODE, encryptionKey(), new GCMParameterSpec(TAG_BITS, iv));
+                          cipher.updateAAD("EDALL_OFFLINE_ACCOUNT_V1".getBytes(StandardCharsets.UTF_8));
+                          String userId = new String(cipher.doFinal(encrypted), StandardCharsets.UTF_8);
+                          return userId.matches("(?i)[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}") ? userId : null;
+                      }
+                  } catch (Exception ignored) { return null; }
+              }
+
+              private static JSONObject downloadTrack(
+                  Context context,
+                  String userId,
+                  String videoId,
+                  String title,
+                  int height,
+                  String streamUrl,
+                  String trackRole,
+                  String bundleId
               ) throws Exception {
                   if (userId == null || !userId.matches("(?i)[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}")) {
                       throw new Exception("تعذر ربط الفيديو بالحساب الحالي.");
@@ -556,6 +789,8 @@ jobs:
                       metadata.put("sizeBytes", written);
                       metadata.put("createdAt", System.currentTimeMillis());
                       metadata.put("format", "video-chunked-v2");
+                      metadata.put("trackRole", trackRole == null ? "video" : trackRole);
+                      metadata.put("bundleId", bundleId == null ? "" : bundleId);
                       try (FileOutputStream out = new FileOutputStream(metadataTemp)) {
                           out.write(metadata.toString().getBytes(StandardCharsets.UTF_8));
                           out.getFD().sync();
@@ -575,6 +810,10 @@ jobs:
                   }
               }
 
+              public static JSONObject download(Context context, String userId, String videoId, String title, int height, String streamUrl) throws Exception {
+                  return downloadTrack(context, userId, videoId, title, height, streamUrl, "video", "");
+              }
+
               private static JSONObject readMetadata(File metadataFile) throws Exception {
                   try (FileInputStream input = new FileInputStream(metadataFile);
                        ByteArrayOutputStream bytes = new ByteArrayOutputStream()) {
@@ -589,43 +828,74 @@ jobs:
                   if (userId == null || !userId.matches("(?i)[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}")) {
                       throw new Exception("تعذر التحقق من الحساب الحالي.");
                   }
+                  cleanupExpired(context);
                   File directory = root(context);
-                  File[] files = directory.listFiles((dir, name) -> name.endsWith(".json"));
                   List<JSONObject> items = new ArrayList<>();
-                  if (files == null) return items;
-                  for (File file : files) {
+                  File[] bundles = directory.listFiles((dir, name) -> name.endsWith(".bundle"));
+                  if (bundles != null) for (File file : bundles) {
                       try {
                           JSONObject item = readMetadata(file);
                           if (userId.equals(item.optString("userId"))) items.add(item);
-                      } catch (Exception invalid) {
-                          // Invalid metadata is ignored; the encrypted payload is never opened.
-                      }
+                      } catch (Exception invalid) { file.delete(); }
                   }
-                  Collections.sort(items, (a, b) -> Long.compare(
-                      b.optLong("createdAt", 0), a.optLong("createdAt", 0)));
+                  // Legacy single-track downloads remain visible; new dual-track files appear as one bundle.
+                  File[] files = directory.listFiles((dir, name) -> name.endsWith(".json"));
+                  if (files != null) for (File file : files) {
+                      try {
+                          JSONObject item = readMetadata(file);
+                          if (!userId.equals(item.optString("userId")) || item.optString("bundleId").length() > 0) continue;
+                          long expiresAt = item.optLong("expiresAt", item.optLong("createdAt", 0L) + 30L * 24L * 60L * 60L * 1000L);
+                          if (expiresAt <= System.currentTimeMillis()) {
+                              deleteTrack(context, item.optString("id"));
+                              continue;
+                          }
+                          item.put("hasSeparateAudio", false);
+                          items.add(item);
+                      } catch (Exception invalid) {}
+                  }
+                  Collections.sort(items, (a, b) -> Long.compare(b.optLong("createdAt", 0), a.optLong("createdAt", 0)));
                   return items;
               }
 
-              public static EncryptedMediaDataSource openEncryptedMedia(
-                  Context context,
-                  String id,
-                  String userId
-              ) throws Exception {
+              public static EncryptedMediaDataSource openEncryptedMedia(Context context, String id, String userId) throws Exception {
+                  File bundle = bundleFile(context, id);
+                  if (bundle.isFile()) {
+                      JSONObject item = readMetadata(bundle);
+                      if (!userId.equals(item.optString("userId"))) throw new Exception("هذا الفيديو محفوظ لحساب آخر على الجهاز.");
+                      long expiry = item.optLong("expiresAt", item.optLong("createdAt", 0L) + 30L * 24L * 60L * 60L * 1000L);
+                      if (expiry <= System.currentTimeMillis()) {
+                          delete(context, id, userId);
+                          throw new Exception("انتهت مدة الاحتفاظ بهذا التنزيل (30 يومًا).");
+                      }
+                      return openEncryptedTrack(context, item.getString("videoTrackId"), userId);
+                  }
+                  return openEncryptedTrack(context, id, userId);
+              }
+
+              public static EncryptedMediaDataSource openEncryptedAudio(Context context, String bundleId, String userId) throws Exception {
+                  File bundle = bundleFile(context, bundleId);
+                  if (!bundle.isFile()) throw new Exception("لا يوجد مسار صوت منفصل لهذا التنزيل.");
+                  JSONObject item = readMetadata(bundle);
+                  if (!userId.equals(item.optString("userId"))) throw new Exception("هذا الفيديو محفوظ لحساب آخر على الجهاز.");
+                  long expiry = item.optLong("expiresAt", item.optLong("createdAt", 0L) + 30L * 24L * 60L * 60L * 1000L);
+                  if (expiry <= System.currentTimeMillis()) {
+                      delete(context, bundleId, userId);
+                      throw new Exception("انتهت مدة الاحتفاظ بهذا التنزيل (30 يومًا).");
+                  }
+                  return openEncryptedTrack(context, item.getString("audioTrackId"), userId);
+              }
+
+              private static EncryptedMediaDataSource openEncryptedTrack(Context context, String id, String userId) throws Exception {
                   if (id == null || !id.matches("(?i)[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}") ||
                       userId == null || !userId.matches("(?i)[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}")) {
-                      throw new Exception("Invalid offline video identifier.");
+                      throw new Exception("Invalid offline media identifier.");
                   }
                   File directory = root(context);
                   File encryptedFile = new File(directory, id + ".edv");
                   File metadataFile = new File(directory, id + ".json");
-                  if (!encryptedFile.isFile() || !metadataFile.isFile()) {
-                      throw new Exception("This offline video is no longer available.");
-                  }
-
+                  if (!encryptedFile.isFile() || !metadataFile.isFile()) throw new Exception("This offline media track is no longer available.");
                   JSONObject metadata = readMetadata(metadataFile);
-                  if (!userId.equals(metadata.optString("userId"))) {
-                      throw new Exception("هذا الفيديو محفوظ لحساب آخر على الجهاز.");
-                  }
+                  if (!userId.equals(metadata.optString("userId"))) throw new Exception("هذا الفيديو محفوظ لحساب آخر على الجهاز.");
                   if (!"video-chunked-v2".equals(metadata.optString("format"))) {
                       throw new Exception("هذا الفيديو محفوظ بصيغة قديمة. احذفه وأعد تنزيله لتشغيله بأمان.");
                   }
@@ -788,22 +1058,28 @@ jobs:
               public static boolean delete(Context context, String id, String userId) throws Exception {
                   if (id == null || !id.matches("(?i)[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}") ||
                       userId == null || !userId.matches("(?i)[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}")) return false;
-                  File directory = root(context);
-                  File media = new File(directory, id + ".edv");
-                  File metadata = new File(directory, id + ".json");
+                  File bundle = bundleFile(context, id);
+                  if (bundle.isFile()) {
+                      JSONObject item = readMetadata(bundle);
+                      if (!userId.equals(item.optString("userId"))) return false;
+                      deleteTrack(context, item.optString("videoTrackId"));
+                      deleteTrack(context, item.optString("audioTrackId"));
+                      new File(root(context), id + ".bundle.partial").delete();
+                      return bundle.delete();
+                  }
+                  File metadata = new File(root(context), id + ".json");
                   if (!metadata.isFile()) return false;
                   JSONObject item = readMetadata(metadata);
                   if (!userId.equals(item.optString("userId"))) return false;
-                  boolean a = !media.exists() || media.delete();
-                  boolean b = metadata.delete();
-                  return a && b;
+                  deleteTrack(context, id);
+                  return true;
               }
 
               public static void cleanupPlaybackCache(Context context) {
-                  // Remove plaintext cache files created by older app builds on a previous launch.
-                  File[] files = context.getCacheDir().listFiles((dir, name) ->
-                      name.startsWith("edall-offline-playback-"));
+                  // Remove legacy plaintext caches and expired encrypted downloads.
+                  File[] files = context.getCacheDir().listFiles((dir, name) -> name.startsWith("edall-offline-playback-"));
                   if (files != null) for (File file : files) file.delete();
+                  cleanupExpired(context);
               }
           }
 
@@ -811,9 +1087,10 @@ jobs:
 
           cat << 'EOF' > android-project/app/src/main/java/app/lovable/edall/OfflinePlayerActivity.java
           package app.lovable.edall;
-
+          
           import android.graphics.Color;
           import android.media.MediaPlayer;
+          import android.media.PlaybackParams;
           import android.os.Bundle;
           import android.os.Handler;
           import android.os.Looper;
@@ -821,24 +1098,50 @@ jobs:
           import android.view.SurfaceHolder;
           import android.view.SurfaceView;
           import android.view.View;
+          import android.widget.ArrayAdapter;
           import android.widget.FrameLayout;
           import android.widget.LinearLayout;
           import android.widget.MediaController;
           import android.widget.ProgressBar;
+          import android.widget.Spinner;
           import android.widget.TextView;
           import android.widget.Toast;
-
+          
           import androidx.appcompat.app.AppCompatActivity;
-
+          
           public class OfflinePlayerActivity extends AppCompatActivity {
               private final Handler mainHandler = new Handler(Looper.getMainLooper());
-              private OfflineMediaStore.EncryptedMediaDataSource dataSource;
-              private MediaPlayer mediaPlayer;
+              private OfflineMediaStore.EncryptedMediaDataSource videoSource;
+              private OfflineMediaStore.EncryptedMediaDataSource audioSource;
+              private MediaPlayer videoPlayer;
+              private MediaPlayer audioPlayer;
               private SurfaceHolder surfaceHolder;
               private SurfaceView surfaceView;
               private ProgressBar progress;
-              private volatile boolean stopped;
-
+              private Spinner speedSpinner;
+              private boolean videoPrepared;
+              private boolean audioPrepared;
+              private boolean hasSeparateAudio;
+              private boolean started;
+              private boolean stopped;
+              private float playbackSpeed = 1.0f;
+          
+              private final Runnable syncTracks = new Runnable() {
+                  @Override public void run() {
+                      if (stopped || !hasSeparateAudio || videoPlayer == null || audioPlayer == null) return;
+                      try {
+                          if (videoPlayer.isPlaying() && audioPlayer.isPlaying()) {
+                              int difference = audioPlayer.getCurrentPosition() - videoPlayer.getCurrentPosition();
+                              if (Math.abs(difference) > 180) {
+                                  int target = Math.max(0, Math.min(videoPlayer.getCurrentPosition(), audioPlayer.getDuration()));
+                                  audioPlayer.seekTo(target);
+                              }
+                          }
+                      } catch (Exception ignored) {}
+                      mainHandler.postDelayed(this, 450);
+                  }
+              };
+          
               @Override
               protected void onCreate(Bundle savedInstanceState) {
                   super.onCreate(savedInstanceState);
@@ -846,176 +1149,443 @@ jobs:
                       android.view.WindowManager.LayoutParams.FLAG_SECURE,
                       android.view.WindowManager.LayoutParams.FLAG_SECURE
                   );
-
+          
                   String id = getIntent().getStringExtra("offline_video_id");
                   String userId = getIntent().getStringExtra("offline_user_id");
-
+          
                   LinearLayout root = new LinearLayout(this);
                   root.setOrientation(LinearLayout.VERTICAL);
-                  root.setBackgroundColor(Color.BLACK);
-
+                  root.setPadding(dp(16), dp(12), dp(16), dp(16));
+                  root.setBackgroundColor(Color.rgb(11, 18, 32));
+          
                   TextView title = new TextView(this);
-                  title.setText("تشغيل فيديو محفوظ");
+                  title.setText("مشغّل التنزيلات");
                   title.setTextColor(Color.WHITE);
+                  title.setTextSize(19);
                   title.setGravity(Gravity.CENTER);
-                  title.setPadding(16, 14, 16, 14);
-                  root.addView(title, new LinearLayout.LayoutParams(
-                      LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT));
-
+                  title.setPadding(8, 12, 8, 12);
+                  root.addView(title, new LinearLayout.LayoutParams(-1, -2));
+          
+                  LinearLayout speedRow = new LinearLayout(this);
+                  speedRow.setGravity(Gravity.CENTER_VERTICAL);
+                  TextView speedLabel = new TextView(this);
+                  speedLabel.setText("سرعة التشغيل");
+                  speedLabel.setTextColor(Color.LTGRAY);
+                  speedLabel.setTextSize(14);
+                  speedRow.addView(speedLabel, new LinearLayout.LayoutParams(0, -2, 1f));
+                  speedSpinner = new Spinner(this);
+                  String[] speeds = {"0.5×", "0.75×", "1×", "1.25×", "1.5×", "1.75×", "2×"};
+                  ArrayAdapter<String> adapter = new ArrayAdapter<>(this, android.R.layout.simple_spinner_item, speeds);
+                  adapter.setDropDownViewResource(android.R.layout.simple_spinner_dropdown_item);
+                  speedSpinner.setAdapter(adapter);
+                  speedSpinner.setSelection(2);
+                  speedSpinner.setOnItemSelectedListener(new android.widget.AdapterView.OnItemSelectedListener() {
+                      @Override public void onItemSelected(android.widget.AdapterView<?> parent, View view, int position, long itemId) {
+                          float[] values = {0.5f, 0.75f, 1.0f, 1.25f, 1.5f, 1.75f, 2.0f};
+                          playbackSpeed = values[Math.max(0, Math.min(position, values.length - 1))];
+                          applySpeed();
+                      }
+                      @Override public void onNothingSelected(android.widget.AdapterView<?> parent) {}
+                  });
+                  speedRow.addView(speedSpinner, new LinearLayout.LayoutParams(dp(125), dp(48)));
+                  root.addView(speedRow, new LinearLayout.LayoutParams(-1, -2));
+          
                   FrameLayout stage = new FrameLayout(this);
-                  root.addView(stage, new LinearLayout.LayoutParams(
-                      LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f));
-
+                  LinearLayout.LayoutParams stageParams = new LinearLayout.LayoutParams(-1, 0, 1f);
+                  stageParams.topMargin = dp(12);
+                  stageParams.bottomMargin = dp(10);
+                  root.addView(stage, stageParams);
+          
                   surfaceView = new SurfaceView(this);
                   surfaceView.setVisibility(View.INVISIBLE);
-                  stage.addView(surfaceView, new FrameLayout.LayoutParams(
-                      FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT));
+                  stage.addView(surfaceView, new FrameLayout.LayoutParams(-1, -1));
                   progress = new ProgressBar(this);
-                  FrameLayout.LayoutParams progressParams = new FrameLayout.LayoutParams(
-                      FrameLayout.LayoutParams.WRAP_CONTENT, FrameLayout.LayoutParams.WRAP_CONTENT, Gravity.CENTER);
-                  stage.addView(progress, progressParams);
+                  stage.addView(progress, new FrameLayout.LayoutParams(-2, -2, Gravity.CENTER));
                   setContentView(root);
-
+          
                   surfaceHolder = surfaceView.getHolder();
                   surfaceHolder.addCallback(new SurfaceHolder.Callback() {
-                      @Override
-                      public void surfaceCreated(SurfaceHolder holder) {
+                      @Override public void surfaceCreated(SurfaceHolder holder) {
                           surfaceHolder = holder;
-                          preparePlayerWhenReady();
+                          preparePlayersWhenReady();
                       }
-
-                      @Override
-                      public void surfaceChanged(SurfaceHolder holder, int format, int width, int height) {
+                      @Override public void surfaceChanged(SurfaceHolder holder, int format, int width, int height) {
                           surfaceHolder = holder;
-                          preparePlayerWhenReady();
+                          preparePlayersWhenReady();
                       }
-
-                      @Override
-                      public void surfaceDestroyed(SurfaceHolder holder) {
+                      @Override public void surfaceDestroyed(SurfaceHolder holder) {
                           surfaceHolder = null;
-                          releaseMediaPlayerOnly();
+                          releasePlayers();
                       }
                   });
-
+          
                   new Thread(() -> {
                       try {
-                          OfflineMediaStore.EncryptedMediaDataSource opened =
+                          OfflineMediaStore.EncryptedMediaDataSource video =
                               OfflineMediaStore.openEncryptedMedia(this, id, userId);
+                          OfflineMediaStore.EncryptedMediaDataSource audio = null;
+                          try { audio = OfflineMediaStore.openEncryptedAudio(this, id, userId); }
+                          catch (Exception legacySingleTrack) { /* older saved items may contain a single playable track */ }
+                          OfflineMediaStore.EncryptedMediaDataSource finalAudio = audio;
                           mainHandler.post(() -> {
                               if (stopped || isFinishing() || isDestroyed()) {
-                                  try { opened.close(); } catch (Exception ignored) {}
+                                  try { video.close(); } catch (Exception ignored) {}
+                                  if (finalAudio != null) try { finalAudio.close(); } catch (Exception ignored) {}
                                   return;
                               }
-                              dataSource = opened;
+                              videoSource = video;
+                              audioSource = finalAudio;
+                              hasSeparateAudio = finalAudio != null;
                               surfaceView.setVisibility(View.VISIBLE);
-                              preparePlayerWhenReady();
+                              preparePlayersWhenReady();
                           });
                       } catch (Exception error) {
                           mainHandler.post(() -> {
                               if (stopped || isFinishing() || isDestroyed()) return;
                               Toast.makeText(this,
-                                  error.getMessage() == null
-                                      ? "تعذر فتح الفيديو المشفر أو التحقق من سلامته."
-                                      : error.getMessage(),
+                                  error.getMessage() == null ? "تعذر فتح ملفات الفيديو المشفّرة والتحقق منها." : error.getMessage(),
                                   Toast.LENGTH_LONG).show();
                               finish();
                           });
                       }
                   }, "edall-offline-open").start();
               }
-
-              private void preparePlayerWhenReady() {
-                  if (stopped || mediaPlayer != null || dataSource == null ||
-                      surfaceHolder == null || !surfaceHolder.getSurface().isValid()) {
-                      return;
-                  }
-                  MediaPlayer player = new MediaPlayer();
-                  mediaPlayer = player;
+          
+              private void preparePlayersWhenReady() {
+                  if (stopped || videoPlayer != null || videoSource == null ||
+                      surfaceHolder == null || !surfaceHolder.getSurface().isValid()) return;
+                  videoPrepared = false;
+                  audioPrepared = !hasSeparateAudio;
+                  videoPlayer = new MediaPlayer();
+                  if (hasSeparateAudio) audioPlayer = new MediaPlayer();
                   try {
-                      player.setOnPreparedListener(prepared -> {
-                          if (stopped || isFinishing()) {
-                              releasePlayback();
-                              return;
-                          }
-                          progress.setVisibility(View.GONE);
-                          MediaController controls = new MediaController(this);
-                          controls.setAnchorView(surfaceView);
-                          controls.setMediaPlayer(new MediaController.MediaPlayerControl() {
-                              @Override public void start() { if (mediaPlayer != null) mediaPlayer.start(); }
-                              @Override public void pause() { if (mediaPlayer != null && mediaPlayer.isPlaying()) mediaPlayer.pause(); }
-                              @Override public int getDuration() { return mediaPlayer == null ? 0 : mediaPlayer.getDuration(); }
-                              @Override public int getCurrentPosition() { return mediaPlayer == null ? 0 : mediaPlayer.getCurrentPosition(); }
-                              @Override public void seekTo(int position) { if (mediaPlayer != null) mediaPlayer.seekTo(position); }
-                              @Override public boolean isPlaying() { return mediaPlayer != null && mediaPlayer.isPlaying(); }
-                              @Override public int getBufferPercentage() { return 0; }
-                              @Override public boolean canPause() { return true; }
-                              @Override public boolean canSeekBackward() { return true; }
-                              @Override public boolean canSeekForward() { return true; }
-                              @Override public int getAudioSessionId() { return mediaPlayer == null ? 0 : mediaPlayer.getAudioSessionId(); }
-                          });
-                          controls.setEnabled(true);
-                          controls.show(3000);
-                          prepared.start();
+                      videoPlayer.setDisplay(surfaceHolder);
+                      videoPlayer.setScreenOnWhilePlaying(true);
+                      videoPlayer.setOnPreparedListener(player -> {
+                          videoPrepared = true;
+                          startWhenBothTracksReady();
                       });
-                      player.setOnCompletionListener(done -> finish());
-                      player.setOnErrorListener((failed, what, extra) -> {
-                          Toast.makeText(this, "تعذر تشغيل الفيديو المحفوظ أو التحقق من سلامته.", Toast.LENGTH_LONG).show();
-                          finish();
+                      videoPlayer.setOnCompletionListener(player -> finish());
+                      videoPlayer.setOnErrorListener((player, what, extra) -> {
+                          showPlaybackError("تعذر تشغيل مسار الصورة المشفّر.");
                           return true;
                       });
-                      player.setDisplay(surfaceHolder);
-                      player.setDataSource(dataSource);
-                      player.setScreenOnWhilePlaying(true);
-                      player.prepareAsync();
+                      videoPlayer.setDataSource(videoSource);
+                      videoPlayer.prepareAsync();
+          
+                      if (hasSeparateAudio && audioPlayer != null) {
+                          audioPlayer.setOnPreparedListener(player -> {
+                              audioPrepared = true;
+                              startWhenBothTracksReady();
+                          });
+                          audioPlayer.setOnErrorListener((player, what, extra) -> {
+                              showPlaybackError("تعذر تشغيل مسار الصوت المشفّر.");
+                              return true;
+                          });
+                          audioPlayer.setDataSource(audioSource);
+                          audioPlayer.prepareAsync();
+                      }
                   } catch (Exception error) {
-                      Toast.makeText(this,
-                          error.getMessage() == null ? "تعذر بدء تشغيل الفيديو المشفر." : error.getMessage(),
-                          Toast.LENGTH_LONG).show();
-                      finish();
+                      showPlaybackError(error.getMessage() == null ? "تعذر بدء تشغيل الملفات المشفّرة." : error.getMessage());
                   }
               }
-
-              private void releaseMediaPlayerOnly() {
-                  MediaPlayer player = mediaPlayer;
-                  mediaPlayer = null;
-                  if (player != null) {
-                      try { player.setDisplay(null); } catch (Exception ignored) {}
-                      try { player.release(); } catch (Exception ignored) {}
+          
+              private void startWhenBothTracksReady() {
+                  if (!videoPrepared || !audioPrepared || started || stopped || isFinishing()) return;
+                  started = true;
+                  progress.setVisibility(View.GONE);
+                  applySpeed();
+                  MediaController controls = new MediaController(this);
+                  controls.setAnchorView(surfaceView);
+                  controls.setMediaPlayer(new MediaController.MediaPlayerControl() {
+                      @Override public void start() { startBothTracks(); }
+                      @Override public void pause() { pauseBothTracks(); }
+                      @Override public int getDuration() { return videoPlayer == null ? 0 : videoPlayer.getDuration(); }
+                      @Override public int getCurrentPosition() { return videoPlayer == null ? 0 : videoPlayer.getCurrentPosition(); }
+                      @Override public void seekTo(int position) {
+                          if (videoPlayer != null) videoPlayer.seekTo(position);
+                          if (audioPlayer != null) audioPlayer.seekTo(Math.min(position, Math.max(0, audioPlayer.getDuration())));
+                      }
+                      @Override public boolean isPlaying() { return videoPlayer != null && videoPlayer.isPlaying(); }
+                      @Override public int getBufferPercentage() { return 0; }
+                      @Override public boolean canPause() { return true; }
+                      @Override public boolean canSeekBackward() { return true; }
+                      @Override public boolean canSeekForward() { return true; }
+                      @Override public int getAudioSessionId() { return videoPlayer == null ? 0 : videoPlayer.getAudioSessionId(); }
+                  });
+                  controls.setEnabled(true);
+                  controls.show(3000);
+                  startBothTracks();
+                  if (hasSeparateAudio) mainHandler.post(syncTracks);
+              }
+          
+              private void startBothTracks() {
+                  try {
+                      if (videoPlayer != null && !videoPlayer.isPlaying()) videoPlayer.start();
+                      if (audioPlayer != null) {
+                          int position = videoPlayer == null ? 0 : videoPlayer.getCurrentPosition();
+                          if (Math.abs(audioPlayer.getCurrentPosition() - position) > 120) audioPlayer.seekTo(position);
+                          if (!audioPlayer.isPlaying()) audioPlayer.start();
+                      }
+                  } catch (Exception error) {
+                      showPlaybackError("تعذر تشغيل مساري الصوت والصورة معًا.");
                   }
               }
-
-              private void releasePlayback() {
-                  releaseMediaPlayerOnly();
-                  OfflineMediaStore.EncryptedMediaDataSource source = dataSource;
-                  dataSource = null;
-                  if (source != null) {
-                      try { source.close(); } catch (Exception ignored) {}
-                  }
+          
+              private void pauseBothTracks() {
+                  try {
+                      if (videoPlayer != null && videoPlayer.isPlaying()) videoPlayer.pause();
+                      if (audioPlayer != null && audioPlayer.isPlaying()) audioPlayer.pause();
+                  } catch (Exception ignored) {}
               }
-
-              @Override
-              protected void onStop() {
+          
+              private void applySpeed() {
+                  try {
+                      PlaybackParams params = new PlaybackParams().setSpeed(playbackSpeed);
+                      if (videoPlayer != null) videoPlayer.setPlaybackParams(params);
+                      if (audioPlayer != null) audioPlayer.setPlaybackParams(new PlaybackParams().setSpeed(playbackSpeed));
+                  } catch (Exception ignored) {}
+              }
+          
+              private void showPlaybackError(String message) {
+                  if (stopped || isFinishing()) return;
+                  Toast.makeText(this, message, Toast.LENGTH_LONG).show();
+                  finish();
+              }
+          
+              private void releasePlayers() {
+                  if (videoPlayer != null) {
+                      try { videoPlayer.setDisplay(null); } catch (Exception ignored) {}
+                      try { videoPlayer.release(); } catch (Exception ignored) {}
+                      videoPlayer = null;
+                  }
+                  if (audioPlayer != null) {
+                      try { audioPlayer.release(); } catch (Exception ignored) {}
+                      audioPlayer = null;
+                  }
+                  OfflineMediaStore.EncryptedMediaDataSource video = videoSource;
+                  OfflineMediaStore.EncryptedMediaDataSource audio = audioSource;
+                  videoSource = null;
+                  audioSource = null;
+                  if (video != null) try { video.close(); } catch (Exception ignored) {}
+                  if (audio != null) try { audio.close(); } catch (Exception ignored) {}
+              }
+          
+              private int dp(int value) { return Math.round(value * getResources().getDisplayMetrics().density); }
+          
+              @Override protected void onStop() {
                   stopped = true;
-                  releasePlayback();
-                  if (!isFinishing() && !isChangingConfigurations()) finish();
+                  mainHandler.removeCallbacks(syncTracks);
+                  releasePlayers();
                   super.onStop();
               }
-
-              @Override
-              protected void onDestroy() {
+          
+              @Override protected void onDestroy() {
                   stopped = true;
-                  releasePlayback();
+                  mainHandler.removeCallbacks(syncTracks);
+                  releasePlayers();
                   super.onDestroy();
               }
           }
-
+          
           EOF
 
+          cat << 'EOF' > android-project/app/src/main/java/app/lovable/edall/OfflineLibraryActivity.java
+          package app.lovable.edall;
+          
+          import android.app.Activity;
+          import android.app.AlertDialog;
+          import android.content.Intent;
+          import android.graphics.Color;
+          import android.os.Bundle;
+          import android.view.Gravity;
+          import android.view.View;
+          import android.widget.Button;
+          import android.widget.LinearLayout;
+          import android.widget.ScrollView;
+          import android.widget.TextView;
+          import android.widget.Toast;
+          
+          import androidx.appcompat.app.AppCompatActivity;
+          
+          import org.json.JSONObject;
+          
+          import java.util.List;
+          import java.util.Locale;
+          
+          public class OfflineLibraryActivity extends AppCompatActivity {
+              private String userId;
+              private LinearLayout listContainer;
+              private TextView countLabel;
+          
+              @Override protected void onCreate(Bundle savedInstanceState) {
+                  super.onCreate(savedInstanceState);
+                  getWindow().setFlags(
+                      android.view.WindowManager.LayoutParams.FLAG_SECURE,
+                      android.view.WindowManager.LayoutParams.FLAG_SECURE
+                  );
+                  userId = getIntent().getStringExtra("offline_user_id");
+                  if (userId == null || !userId.matches("(?i)[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}")) {
+                      userId = OfflineMediaStore.getRememberedAccount(this);
+                  }
+          
+                  LinearLayout root = new LinearLayout(this);
+                  root.setOrientation(LinearLayout.VERTICAL);
+                  root.setPadding(dp(16), dp(16), dp(16), dp(16));
+                  root.setBackgroundColor(Color.rgb(11, 18, 32));
+          
+                  LinearLayout header = new LinearLayout(this);
+                  header.setGravity(Gravity.CENTER_VERTICAL);
+                  TextView title = new TextView(this);
+                  title.setText("التنزيلات المحفوظة");
+                  title.setTextColor(Color.WHITE);
+                  title.setTextSize(21);
+                  title.setTypeface(null, android.graphics.Typeface.BOLD);
+                  header.addView(title, new LinearLayout.LayoutParams(0, -2, 1f));
+                  Button back = new Button(this);
+                  back.setText("رجوع");
+                  back.setOnClickListener(view -> finish());
+                  header.addView(back);
+                  root.addView(header, new LinearLayout.LayoutParams(-1, -2));
+          
+                  TextView subtitle = new TextView(this);
+                  subtitle.setText("مكتبتك التعليمية على هذا الجهاز • الملفات مشفّرة وتنتهي بعد 30 يومًا");
+                  subtitle.setTextColor(Color.rgb(164, 184, 211));
+                  subtitle.setTextSize(12);
+                  subtitle.setPadding(0, dp(8), 0, dp(12));
+                  root.addView(subtitle, new LinearLayout.LayoutParams(-1, -2));
+          
+                  countLabel = new TextView(this);
+                  countLabel.setTextColor(Color.rgb(147, 197, 253));
+                  countLabel.setTextSize(13);
+                  root.addView(countLabel, new LinearLayout.LayoutParams(-1, -2));
+          
+                  ScrollView scroll = new ScrollView(this);
+                  listContainer = new LinearLayout(this);
+                  listContainer.setOrientation(LinearLayout.VERTICAL);
+                  listContainer.setPadding(0, dp(12), 0, dp(20));
+                  scroll.addView(listContainer);
+                  root.addView(scroll, new LinearLayout.LayoutParams(-1, 0, 1f));
+                  setContentView(root);
+                  refresh();
+              }
+          
+              private void refresh() {
+                  listContainer.removeAllViews();
+                  if (userId == null) {
+                      showEmpty("لا يوجد حساب سابق محفوظ على هذا الجهاز. اتصل بالإنترنت وسجّل الدخول أولاً.");
+                      return;
+                  }
+                  new Thread(() -> {
+                      try {
+                          List<JSONObject> items = OfflineMediaStore.list(this, userId);
+                          runOnUiThread(() -> render(items));
+                      } catch (Exception error) {
+                          runOnUiThread(() -> showEmpty(error.getMessage() == null ? "تعذر فتح مكتبة التنزيلات." : error.getMessage()));
+                      }
+                  }, "edall-offline-library").start();
+              }
+          
+              private void render(List<JSONObject> items) {
+                  if (isFinishing()) return;
+                  countLabel.setText(items.size() + " درس محفوظ");
+                  if (items.isEmpty()) {
+                      showEmpty("لا توجد دروس محفوظة بعد. نزّل درسًا من صفحة المحاضرة أثناء الاتصال بالإنترنت.");
+                      return;
+                  }
+                  for (JSONObject item : items) {
+                      String id = item.optString("id");
+                      String title = item.optString("title", "فيديو ED-ALL");
+                      int height = item.optInt("height", 0);
+                      long size = item.optLong("sizeBytes", 0L);
+                      long expires = item.optLong("expiresAt",
+                          item.optLong("createdAt", 0L) + 30L * 24L * 60L * 60L * 1000L);
+          
+                      LinearLayout card = new LinearLayout(this);
+                      card.setOrientation(LinearLayout.VERTICAL);
+                      card.setPadding(dp(15), dp(14), dp(15), dp(14));
+                      card.setBackgroundColor(Color.rgb(22, 36, 57));
+                      LinearLayout.LayoutParams cardParams = new LinearLayout.LayoutParams(-1, -2);
+                      cardParams.bottomMargin = dp(12);
+                      listContainer.addView(card, cardParams);
+          
+                      TextView name = new TextView(this);
+                      name.setText(title);
+                      name.setTextColor(Color.WHITE);
+                      name.setTextSize(16);
+                      name.setTypeface(null, android.graphics.Typeface.BOLD);
+                      card.addView(name, new LinearLayout.LayoutParams(-1, -2));
+          
+                      TextView metadata = new TextView(this);
+                      metadata.setText(height + "p  •  " + formatSize(size) + "  •  ينتهي " +
+                          android.text.format.DateFormat.format("yyyy/MM/dd", expires));
+                      metadata.setTextColor(Color.rgb(165, 185, 210));
+                      metadata.setTextSize(12);
+                      metadata.setPadding(0, dp(7), 0, dp(12));
+                      card.addView(metadata, new LinearLayout.LayoutParams(-1, -2));
+          
+                      LinearLayout actions = new LinearLayout(this);
+                      actions.setGravity(Gravity.CENTER_VERTICAL);
+                      Button play = new Button(this);
+                      play.setText("تشغيل");
+                      play.setOnClickListener(view -> {
+                          Intent intent = new Intent(this, OfflinePlayerActivity.class);
+                          intent.putExtra("offline_video_id", id);
+                          intent.putExtra("offline_user_id", userId);
+                          startActivity(intent);
+                      });
+                      actions.addView(play, new LinearLayout.LayoutParams(0, dp(48), 1f));
+          
+                      Button delete = new Button(this);
+                      delete.setText("حذف");
+                      delete.setTextColor(Color.rgb(254, 202, 202));
+                      delete.setOnClickListener(view -> new AlertDialog.Builder(this)
+                          .setTitle("حذف التنزيل")
+                          .setMessage("هل تريد حذف مساري الصورة والصوت المشفّرين لهذا الدرس؟")
+                          .setNegativeButton("إلغاء", null)
+                          .setPositiveButton("حذف", (dialog, which) -> new Thread(() -> {
+                              try {
+                                  OfflineMediaStore.delete(this, id, userId);
+                                  runOnUiThread(this::refresh);
+                              } catch (Exception error) {
+                                  runOnUiThread(() -> Toast.makeText(this, "تعذر حذف التنزيل.", Toast.LENGTH_LONG).show());
+                              }
+                          }, "edall-offline-delete").start()).show());
+                      actions.addView(delete, new LinearLayout.LayoutParams(dp(96), dp(48)));
+                      card.addView(actions);
+                  }
+              }
+          
+              private void showEmpty(String message) {
+                  countLabel.setText("0 درس");
+                  TextView empty = new TextView(this);
+                  empty.setText(message);
+                  empty.setTextColor(Color.rgb(177, 194, 216));
+                  empty.setTextSize(14);
+                  empty.setGravity(Gravity.CENTER);
+                  empty.setPadding(dp(18), dp(34), dp(18), dp(34));
+                  listContainer.addView(empty, new LinearLayout.LayoutParams(-1, -2));
+              }
+          
+              private String formatSize(long bytes) {
+                  if (bytes < 1024L * 1024L) return (bytes / 1024L) + " KB";
+                  if (bytes < 1024L * 1024L * 1024L) return String.format(Locale.getDefault(), "%.1f MB", bytes / (1024d * 1024d));
+                  return String.format(Locale.getDefault(), "%.2f GB", bytes / (1024d * 1024d * 1024d));
+              }
+          
+              private int dp(int value) { return Math.round(value * getResources().getDisplayMetrics().density); }
+          }
+          
+          EOF
 
           # WebAppInterface لربط الجودات مع المنصة
           cat << 'EOF' > android-project/app/src/main/java/app/lovable/edall/WebAppInterface.java
           package app.lovable.edall;
           
+          import android.app.Activity;
+          import android.app.AlarmManager;
+          import android.app.PendingIntent;
+          import android.app.ProgressDialog;
           import android.content.Context;
           import android.content.Intent;
           import android.net.Uri;
@@ -1064,6 +1634,26 @@ jobs:
                       }
                   });
               }
+
+              @JavascriptInterface
+              public void restartApp() {
+                  mainHandler.post(() -> {
+                      try {
+                          Intent restart = new Intent(context, MainActivity.class);
+                          restart.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_CLEAR_TASK);
+                          PendingIntent pending = PendingIntent.getActivity(
+                              context, 9217, restart,
+                              PendingIntent.FLAG_CANCEL_CURRENT | PendingIntent.FLAG_IMMUTABLE
+                          );
+                          AlarmManager manager = (AlarmManager) context.getSystemService(Context.ALARM_SERVICE);
+                          if (manager != null) manager.set(AlarmManager.RTC, System.currentTimeMillis() + 350L, pending);
+                          if (context instanceof Activity) ((Activity) context).finishAffinity();
+                          android.os.Process.killProcess(android.os.Process.myPid());
+                      } catch (Exception error) {
+                          if (webView != null) webView.reload();
+                      }
+                  });
+              }
           
               @JavascriptInterface
               public void fetchYoutubeFormats(final String videoId, final String callbackId, final boolean force) {
@@ -1092,7 +1682,6 @@ jobs:
                           extractor.fetchPage();
           
                           String title = extractor.getName();
-                          List<VideoStream> videoStreams = extractor.getVideoStreams();
                           List<VideoStream> videoOnlyStreams = extractor.getVideoOnlyStreams();
                           List<AudioStream> audioStreams = extractor.getAudioStreams();
           
@@ -1106,21 +1695,15 @@ jobs:
                           }
           
                           Map<Integer, VideoStream> formatMap = new TreeMap<>(Collections.reverseOrder());
-                          for (VideoStream stream : videoStreams) {
+                          if (bestAudio == null) throw new Exception("No separate audio stream is available.");
+                          for (VideoStream stream : videoOnlyStreams) {
                               int height = stream.getHeight();
                               if (height >= 144 && (!formatMap.containsKey(height) ||
                                   stream.getBitrate() > formatMap.get(height).getBitrate())) {
                                   formatMap.put(height, stream);
                               }
                           }
-          
-                          if (bestAudio != null) {
-                              for (VideoStream stream : videoOnlyStreams) {
-                                  int height = stream.getHeight();
-                                  if (height >= 144 && !formatMap.containsKey(height)) formatMap.put(height, stream);
-                              }
-                          }
-          
+
                           if (formatMap.isEmpty()) {
                               JSONObject error = new JSONObject();
                               error.put("error", "No playable streams");
@@ -1147,7 +1730,7 @@ jobs:
                               JSONObject video = new JSONObject();
                               video.put("h", entry.getKey());
                               video.put("url", stream.getUrl());
-                              video.put("hasAudio", !stream.isVideoOnly());
+                              video.put("hasAudio", false);
                               video.put("expire", System.currentTimeMillis() + 3600000L);
                               videos.put(video);
                           }
@@ -1244,55 +1827,108 @@ jobs:
                   if (callbackId == null || !callbackId.matches("[A-Za-z0-9_:-]{1,80}") ||
                       videoId == null || !videoId.matches("[A-Za-z0-9_-]{11}") ||
                       courseId == null || !courseId.matches("(?i)[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}") ||
-                      lessonId == null || !lessonId.matches("(?i)[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}")) {
+                      lessonId == null || !lessonId.matches("(?i)[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f3}-[0-9a-f]{12}")) {
                       JSONObject error = new JSONObject();
-                      try { error.put("success", false); error.put("error", "طلب تنزيل غير صالح."); }
-                      catch (Exception ignored) {}
+                      try { error.put("success", false); error.put("error", "طلب تنزيل غير صالح."); } catch (Exception ignored) {}
                       sendOfflineResult(callbackId, error.toString());
                       return;
                   }
                   if (!downloadInProgress.compareAndSet(false, true)) {
                       JSONObject error = new JSONObject();
-                      try { error.put("success", false); error.put("error", "يوجد تنزيل آخر قيد التنفيذ."); }
-                      catch (Exception ignored) {}
+                      try { error.put("success", false); error.put("error", "يوجد تنزيل آخر قيد التنفيذ."); } catch (Exception ignored) {}
                       sendOfflineResult(callbackId, error.toString());
                       return;
                   }
-          
                   executor.execute(() -> {
                       try {
                           String authorizedUserId = authorizeOfflineDownload(supabaseUrl, publishableKey, accessToken, courseId, lessonId, videoId);
-                          if (authorizedUserId == null) {
-                              throw new Exception("هذا الفيديو غير متاح للتنزيل لهذا الحساب أو المحاضرة.");
-                          }
-          
+                          if (authorizedUserId == null) throw new Exception("هذا الفيديو غير متاح للتنزيل لهذا الحساب أو المحاضرة.");
+                          OfflineMediaStore.rememberAccount(context, authorizedUserId);
+
                           YoutubeStreamExtractor extractor = (YoutubeStreamExtractor) ServiceList.YouTube
                               .getStreamExtractor("https://www.youtube.com/watch?v=" + videoId);
                           extractor.fetchPage();
-                          List<VideoStream> muxed = extractor.getVideoStreams();
-                          if (muxed == null || muxed.isEmpty()) {
-                              throw new Exception("لا يوجد إصدار مناسب للتنزيل دون اتصال.");
+                          List<VideoStream> videoOnly = extractor.getVideoOnlyStreams();
+                          List<AudioStream> audioStreams = extractor.getAudioStreams();
+                          if (videoOnly == null || videoOnly.isEmpty() || audioStreams == null || audioStreams.isEmpty()) {
+                              throw new Exception("لا توجد مسارات منفصلة متوافقة للصورة والصوت لهذا الفيديو.");
                           }
-          
+
                           int target = Math.max(144, Math.min(2160, quality <= 0 ? 720 : quality));
-                          VideoStream selected = null;
-                          VideoStream lowest = null;
-                          for (VideoStream stream : muxed) {
+                          VideoStream selectedVideo = null;
+                          VideoStream lowestVideo = null;
+                          for (VideoStream stream : videoOnly) {
                               int height = stream.getHeight();
-                              if (height < 144 || stream.isVideoOnly() || stream.getUrl() == null) continue;
-                              if (lowest == null || height < lowest.getHeight()) lowest = stream;
-                              if (height <= target && (selected == null || height > selected.getHeight())) selected = stream;
+                              if (height < 144 || stream.getUrl() == null) continue;
+                              if (lowestVideo == null || height < lowestVideo.getHeight()) lowestVideo = stream;
+                              if (height <= target && (selectedVideo == null || height > selectedVideo.getHeight() ||
+                                  (height == selectedVideo.getHeight() && stream.getBitrate() > selectedVideo.getBitrate()))) selectedVideo = stream;
                           }
-                          if (selected == null) selected = lowest;
-                          if (selected == null) {
-                              throw new Exception("لم يعثر NewPipe على فيديو يحتوي على الصوت.");
+                          if (selectedVideo == null) selectedVideo = lowestVideo;
+                          if (selectedVideo == null) throw new Exception("لم يعثر NewPipe على مسار صورة مناسب للجودة المختارة.");
+
+                          AudioStream bestAudio = null;
+                          for (AudioStream stream : audioStreams) {
+                              if (stream.getUrl() != null &&
+                                  (bestAudio == null || stream.getAverageBitrate() > bestAudio.getAverageBitrate())) bestAudio = stream;
                           }
-          
-                          JSONObject saved = OfflineMediaStore.download(
-                              context, authorizedUserId, videoId, extractor.getName(), selected.getHeight(), selected.getUrl());
-                          saved.put("success", true);
-                          saved.put("message", "تم حفظ الفيديو مشفراً داخل التطبيق.");
-                          sendOfflineResult(callbackId, saved.toString());
+                          if (bestAudio == null) throw new Exception("لم يعثر NewPipe على مسار صوت مستقل لهذا الفيديو.");
+
+                          String videoUrl = selectedVideo.getUrl();
+                          String audioUrl = bestAudio.getUrl();
+                          JSONObject space = OfflineMediaStore.inspectDownloadSpace(context, videoUrl, audioUrl);
+                          String estimateText = space.isNull("estimatedBytes")
+                              ? "تعذر تحديد الحجم الدقيق قبل التنزيل. يوصى بتوفر نصف جيجابايت على الأقل."
+                              : "الحجم الإجمالي المقدر: " +
+                                String.format(Locale.getDefault(), "%.2f", space.optLong("estimatedBytes") / (1024d * 1024d * 1024d)) +
+                                " GB. المساحة الحرة: " +
+                                String.format(Locale.getDefault(), "%.2f", space.optLong("availableBytes") / (1024d * 1024d * 1024d)) + " GB.";
+                          final String title = extractor.getName() == null ? "ED-ALL video" : extractor.getName();
+                          final int selectedHeight = selectedVideo.getHeight();
+                          mainHandler.post(() -> {
+                              AlertDialog dialog = new AlertDialog.Builder(context)
+                                  .setTitle("تأكيد التنزيل المشفّر")
+                                  .setMessage("سيتم تنزيل الصورة والصوت في مسارين منفصلين ومشفّرين، وسيتم حذفهما تلقائيًا بعد 30 يومًا.\n\n" + estimateText + "\n\nهل تريد المتابعة؟")
+                                  .setPositiveButton("بدء التنزيل", (box, which) -> {
+                                      ProgressDialog progress = new ProgressDialog(context);
+                                      progress.setMessage("جارٍ تنزيل مساري الصورة والصوت وتشفيرهما...");
+                                      progress.setCancelable(false);
+                                      progress.show();
+                                      executor.execute(() -> {
+                                          try {
+                                              JSONObject saved = OfflineMediaStore.downloadBundle(
+                                                  context, authorizedUserId, videoId, title, selectedHeight, videoUrl, audioUrl);
+                                              saved.put("success", true);
+                                              saved.put("message", "تم حفظ الصورة والصوت في ملفين مشفّرين.");
+                                              sendOfflineResult(callbackId, saved.toString());
+                                          } catch (Exception error) {
+                                              JSONObject result = new JSONObject();
+                                              try {
+                                                  result.put("success", false);
+                                                  result.put("error", error.getMessage() == null ? "تعذر تنزيل الفيديو." : error.getMessage());
+                                              } catch (Exception ignored) {}
+                                              sendOfflineResult(callbackId, result.toString());
+                                          } finally {
+                                              downloadInProgress.set(false);
+                                              mainHandler.post(() -> { if (progress.isShowing()) progress.dismiss(); });
+                                          }
+                                      });
+                                  })
+                                  .setNegativeButton("إلغاء", (box, which) -> {
+                                      downloadInProgress.set(false);
+                                      JSONObject cancelled = new JSONObject();
+                                      try { cancelled.put("success", false); cancelled.put("error", "ألغيت عملية التنزيل."); } catch (Exception ignored) {}
+                                      sendOfflineResult(callbackId, cancelled.toString());
+                                  })
+                                  .create();
+                              dialog.setOnCancelListener(box -> {
+                                  downloadInProgress.set(false);
+                                  JSONObject cancelled = new JSONObject();
+                                  try { cancelled.put("success", false); cancelled.put("error", "ألغيت عملية التنزيل."); } catch (Exception ignored) {}
+                                  sendOfflineResult(callbackId, cancelled.toString());
+                              });
+                              dialog.show();
+                          });
                       } catch (Exception error) {
                           JSONObject result = new JSONObject();
                           try {
@@ -1300,12 +1936,11 @@ jobs:
                               result.put("error", error.getMessage() == null ? "تعذر تنزيل الفيديو." : error.getMessage());
                           } catch (Exception ignored) {}
                           sendOfflineResult(callbackId, result.toString());
-                      } finally {
                           downloadInProgress.set(false);
                       }
                   });
               }
-          
+
               private String verifySupabaseSessionUser(
                   String supabaseUrl,
                   String publishableKey,
@@ -1347,6 +1982,28 @@ jobs:
               }
 
               @JavascriptInterface
+              public void findOfflineDownload(String videoId, String callbackId) {
+                  if (callbackId == null || !callbackId.matches("[A-Za-z0-9_:-]{1,80}") ||
+                      videoId == null || !videoId.matches("[A-Za-z0-9_-]{11}")) return;
+                  executor.execute(() -> {
+                      JSONObject result = new JSONObject();
+                      try {
+                          String userId = OfflineMediaStore.getRememberedAccount(context);
+                          JSONObject found = userId == null ? null : OfflineMediaStore.findByVideoId(context, userId, videoId);
+                          result.put("found", found != null);
+                          if (found != null) {
+                              result.put("id", found.optString("id"));
+                              result.put("title", found.optString("title"));
+                              result.put("height", found.optInt("height"));
+                          }
+                      } catch (Exception ignored) {
+                          try { result.put("found", false); } catch (Exception ignoredAgain) {}
+                      }
+                      sendOfflineResult(callbackId, result.toString());
+                  });
+              }
+
+              @JavascriptInterface
               public void openOfflineLibrary(
                   final String userId,
                   final String accessToken,
@@ -1354,59 +2011,15 @@ jobs:
                   final String publishableKey
               ) {
                   if (userId == null || !userId.matches("(?i)[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}")) {
-                      mainHandler.post(() -> Toast.makeText(context, "سجّل الدخول لعرض فيديوهات هذا الحساب.", Toast.LENGTH_LONG).show());
+                      mainHandler.post(() -> Toast.makeText(context, "سجّل الدخول لعرض تنزيلات هذا الحساب.", Toast.LENGTH_LONG).show());
                       return;
                   }
                   executor.execute(() -> {
                       try {
                           String verifiedUserId = verifySupabaseSessionUser(supabaseUrl, publishableKey, accessToken);
-                          if (!verifiedUserId.equalsIgnoreCase(userId)) {
-                              throw new Exception("لا يمكن فتح مكتبة حساب مختلف عن الحساب المسجل حالياً.");
-                          }
-                          List<JSONObject> items = OfflineMediaStore.list(context, verifiedUserId);
-                          mainHandler.post(() -> {
-                              try {
-                                  if (items.isEmpty()) {
-                                      Toast.makeText(context, "لا توجد فيديوهات محفوظة بعد.", Toast.LENGTH_LONG).show();
-                                      return;
-                                  }
-                                  String[] labels = new String[items.size()];
-                                  for (int i = 0; i < items.size(); i++) {
-                                      JSONObject item = items.get(i);
-                                      labels[i] = item.optString("title", "ED-ALL video") + " — " +
-                                          item.optInt("height", 0) + "p";
-                                  }
-                                  new AlertDialog.Builder(context)
-                                      .setTitle("الفيديوهات المحفوظة")
-                                      .setItems(labels, (dialog, index) -> {
-                                          JSONObject item = items.get(index);
-                                          String id = item.optString("id");
-                                          new AlertDialog.Builder(context)
-                                              .setTitle(item.optString("title", "ED-ALL video"))
-                                              .setItems(new String[]{"تشغيل", "حذف من الجهاز"}, (inner, action) -> {
-                                                  if (action == 0) {
-                                                      Intent intent = new Intent(context, OfflinePlayerActivity.class);
-                                                      intent.putExtra("offline_video_id", id);
-                                                      intent.putExtra("offline_user_id", verifiedUserId);
-                                                      context.startActivity(intent);
-                                                  } else {
-                                                      try {
-                                                          OfflineMediaStore.delete(context, id, verifiedUserId);
-                                                          Toast.makeText(context, "تم حذف الفيديو المحفوظ.", Toast.LENGTH_SHORT).show();
-                                                      } catch (Exception error) {
-                                                          Toast.makeText(context, "تعذر حذف الفيديو.", Toast.LENGTH_LONG).show();
-                                                      }
-                                                  }
-                                              })
-                                              .setNegativeButton("إغلاق", null)
-                                              .show();
-                                      })
-                                      .setNegativeButton("إغلاق", null)
-                                      .show();
-                              } catch (Exception error) {
-                                  Toast.makeText(context, "تعذر فتح مكتبة الفيديوهات.", Toast.LENGTH_LONG).show();
-                              }
-                          });
+                          if (!verifiedUserId.equalsIgnoreCase(userId)) throw new Exception("لا يمكن فتح مكتبة حساب مختلف عن الحساب المسجل حاليًا.");
+                          OfflineMediaStore.rememberAccount(context, verifiedUserId);
+                          launchOfflineLibrary(verifiedUserId);
                       } catch (Exception error) {
                           mainHandler.post(() -> Toast.makeText(context,
                               error.getMessage() == null ? "تعذر التحقق من الحساب الحالي." : error.getMessage(),
@@ -1414,7 +2027,28 @@ jobs:
                       }
                   });
               }
-          
+
+              @JavascriptInterface
+              public void openOfflineLibraryOffline() {
+                  executor.execute(() -> {
+                      String userId = OfflineMediaStore.getRememberedAccount(context);
+                      if (userId == null) {
+                          mainHandler.post(() -> Toast.makeText(context, "سجّل الدخول مرة واحدة على الأقل لحفظ مكتبة هذا الحساب على الجهاز.", Toast.LENGTH_LONG).show());
+                          return;
+                      }
+                      launchOfflineLibrary(userId);
+                  });
+              }
+
+              private void launchOfflineLibrary(String userId) {
+                  mainHandler.post(() -> {
+                      Intent intent = new Intent(context, OfflineLibraryActivity.class);
+                      intent.putExtra("offline_user_id", userId);
+                      if (!(context instanceof Activity)) intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                      context.startActivity(intent);
+                  });
+              }
+
               private void sendOfflineResult(final String callbackId, final String jsonResult) {
                   if (callbackId == null || !callbackId.matches("[A-Za-z0-9_:-]{1,80}")) return;
                   mainHandler.post(() -> {
@@ -1457,6 +2091,7 @@ jobs:
           import org.schabi.newpipe.extractor.localization.Localization;
 
           public class MainActivity extends AppCompatActivity {
+              private AppUpdateManager appUpdateManager;
               private WebView webView;
               private FrameLayout customViewContainer;
               private WebChromeClient.CustomViewCallback customViewCallback;
@@ -1484,7 +2119,7 @@ jobs:
                   "  window.edallDesktop = {" +
                   "    isDesktop: true," +
                   "    isAndroid: true," +
-                  "    version: '3.2.0'," +
+                  "    version: '3.3.0'," +
                   "    getYoutubeFormats: function(videoId, force) {" +
                   "      return new Promise(function(resolve) {" +
                   "        var cbId = 'cb_' + Date.now() + '_' + Math.random().toString(36).substr(2, 6);" +
@@ -1510,6 +2145,17 @@ jobs:
                   "          window.AndroidBridge.downloadYoutubeVideo(videoId, Number(quality)||720, courseId, lessonId, accessToken, supabaseUrl, publishableKey, cbId);" +
                   "        } else { resolve({success:false,error:'Android download bridge unavailable'}); }" +
                   "      });" +
+                  "    }," +
+                  "    findOfflineDownload: function(videoId) {" +
+                  "      return new Promise(function(resolve) {" +
+                  "        var cbId = 'off_find_' + Date.now() + '_' + Math.random().toString(36).substr(2, 6);" +
+                  "        window.__edOfflineCallbacks[cbId] = resolve;" +
+                  "        if (window.AndroidBridge && window.AndroidBridge.findOfflineDownload) window.AndroidBridge.findOfflineDownload(videoId, cbId);" +
+                  "        else resolve({found:false});" +
+                  "      });" +
+                  "    }," +
+                  "    openOfflineLibraryOffline: function() {" +
+                  "      if (window.AndroidBridge && window.AndroidBridge.openOfflineLibraryOffline) window.AndroidBridge.openOfflineLibraryOffline();" +
                   "    }," +
                   "    openOfflineLibrary: function(userId, accessToken, supabaseUrl, publishableKey) {" +
                   "      if (window.AndroidBridge && window.AndroidBridge.openOfflineLibrary) window.AndroidBridge.openOfflineLibrary(userId || '', accessToken || '', supabaseUrl || '', publishableKey || '');" +
@@ -1584,11 +2230,12 @@ jobs:
                       @Override
                       public void onReceivedError(WebView view, WebResourceRequest request, WebResourceError error) {
                           if (request.isForMainFrame()) {
-                              String offlineHtml = "<!doctype html><html lang='ar' dir='rtl'><head><meta charset='utf-8'><meta name='viewport' content='width=device-width, initial-scale=1.0'>" +
-                                  "<style>body{margin:0;height:100vh;display:flex;align-items:center;justify-content:center;background:#0f1115;color:#f2f2f2;font-family:sans-serif;text-align:center;padding:20px;box-sizing:border-box;}" +
-                                  "button{display:inline-block;padding:14px 32px;border-radius:12px;background:#2f7cf6;color:#fff;border:none;font-weight:700;font-size:1.1rem;margin-top:20px;cursor:pointer;}</style></head>" +
-                                  "<body><div><h2>تحقق من اتصالك بالإنترنت وأعد المحاولة</h2><p>Check your internet connection and retry.</p>" +
-                                  "<button onclick='window.AndroidBridge.retryLoading()'>إعادة المحاولة</button></div></body></html>";
+                              String offlineHtml = "<!doctype html><html lang='ar' dir='rtl'><head><meta charset='utf-8'><meta name='viewport' content='width=device-width,initial-scale=1'>" +
+                                  "<style>*{box-sizing:border-box}body{margin:0;min-height:100vh;display:grid;place-items:center;padding:24px;background:radial-gradient(ellipse at top right,#19395f,transparent 55%),#0b1220;color:#f2f6fc;font-family:'Segoe UI',Tahoma,sans-serif;text-align:center;}" +
+                                  ".card{width:min(100%,480px);padding:32px 24px;border:1px solid #35445a;border-radius:24px;background:#142137;box-shadow:0 20px 65px #0008}h2{font-size:24px;margin:0 0 10px}p{color:#b6c5d9;line-height:1.8;margin:0 0 18px}button{display:block;width:100%;padding:15px;margin-top:10px;border-radius:13px;background:#2563eb;color:#fff;border:1px solid #3b82f6;font-weight:700;font-size:16px;cursor:pointer}.secondary{background:#1c2d45;border-color:#52647d}</style></head>" +
+                                  "<body><div class='card'><h2>لا يوجد اتصال بالإنترنت</h2><p>تعذر الاتصال بالمنصة الآن. أعد المحاولة أو افتح الدروس التي حفظتها مسبقًا على هذا الجهاز.</p>" +
+                                  "<button onclick='window.AndroidBridge.restartApp()'>إعادة تشغيل البرنامج</button>" +
+                                  "<button class='secondary' onclick='window.AndroidBridge.openOfflineLibraryOffline()'>التنزيلات المحفوظة</button></div></body></html>";
                               view.loadDataWithBaseURL(null, offlineHtml, "text/html", "UTF-8", null);
                           }
                       }
@@ -1631,6 +2278,8 @@ jobs:
                   };
                   webView.setWebChromeClient(webChromeClient);
                   webView.loadUrl(PLATFORM_URL);
+                  appUpdateManager = new AppUpdateManager(this);
+                  appUpdateManager.checkAtStartup();
               }
 
               private void exitCustomView() {
@@ -1652,6 +2301,7 @@ jobs:
               protected void onResume() {
                   super.onResume();
                   if (webView != null) webView.clearCache(true);
+                  if (appUpdateManager != null) appUpdateManager.resumePendingInstall();
               }
 
               @Override
@@ -3929,9 +4579,12 @@ jobs:
           authorization_start = bridge.index("private String authorizeOfflineDownload(")
           authorization_end = bridge.index("@JavascriptInterface", authorization_start)
           authorization = bridge[authorization_start:authorization_end]
+          player = Path("android-project/app/src/main/java/app/lovable/edall/OfflinePlayerActivity.java").read_text()
+          library = Path("android-project/app/src/main/java/app/lovable/edall/OfflineLibraryActivity.java").read_text()
           checks = {
-              "Pinned NewPipe dependency": "NewPipeExtractor:v0.26.5" in gradle,
-              "Native extraction uses NewPipe": "YoutubeStreamExtractor" in bridge and "ServiceList.YouTube" in bridge,
+              "Pinned latest NewPipe Extractor": "NewPipeExtractor:v0.27.1" in gradle,
+              "Android extraction remains NewPipe-only": "YoutubeStreamExtractor" in bridge and "ServiceList.YouTube" in bridge,
+              "Separate video-only and audio-only extraction": "getVideoOnlyStreams()" in bridge and "getAudioStreams()" in bridge and "getVideoStreams()" not in bridge,
               "Signed stream cache expires": "cacheExpiresAt" in bridge,
               "Force refresh reaches Android bridge": "final boolean force" in bridge and "force === true" in activity,
               "Lovable Cloud backend support": 'host.endsWith(".lovable.cloud")' in bridge,
@@ -3941,11 +4594,19 @@ jobs:
               "Supabase publishable key stays isolated to Auth identity verification": 'header("apikey", publishableKey)' in bridge,
               "Chunked versioned encrypted format": '"video-chunked-v2"' in store and '"EDALL02"' in store,
               "Authenticated header and per-chunk AES-GCM": "headerAad" in store and "chunkAad" in store and "cipher.doFinal(sealed)" in store,
-              "Playback uses Android MediaDataSource": "extends MediaDataSource" in store and "setDataSource(dataSource)" in Path("android-project/app/src/main/java/app/lovable/edall/OfflinePlayerActivity.java").read_text(),
-              "Playback does not decrypt to a plaintext temporary file": "decryptToCache" not in store and "FileOutputStream" not in Path("android-project/app/src/main/java/app/lovable/edall/OfflinePlayerActivity.java").read_text() and "getCacheDir()" not in Path("android-project/app/src/main/java/app/lovable/edall/OfflinePlayerActivity.java").read_text(),
+              "Bundle stores distinct encrypted video and audio tracks": "downloadBundle" in store and "videoTrackId" in store and "audioTrackId" in store and "trackRole" in store,
+              "Playback uses both encrypted Android MediaDataSource tracks": "extends MediaDataSource" in store and "setDataSource(videoSource)" in player and "setDataSource(audioSource)" in player,
+              "Playback synchronizes separate tracks and speed": "Math.abs(difference) > 180" in player and "PlaybackParams" in player and "2.0f" in player,
+              "Playback does not decrypt to a plaintext temporary file": "decryptToCache" not in store and "FileOutputStream" not in player and "getCacheDir()" not in player,
+              "Automatic 30-day expiry": "expiresAt" in store and "30L * 24L * 60L * 60L * 1000L" in store and "cleanupExpired" in store,
+              "Disk-space warning happens before download": "inspectDownloadSpace" in bridge and "getAvailableBytes()" in store and "المساحة المتاحة" in store,
+              "Duplicate detection is available": "findOfflineDownload" in bridge and "findByVideoId" in store,
+              "Native Saved Downloads page exists": "class OfflineLibraryActivity" in library and "OfflineMediaStore.list" in library and "openOfflineLibraryOffline" in bridge,
+              "Offline startup offers restart and saved downloads": "لا يوجد اتصال بالإنترنت" in activity and "openOfflineLibraryOffline" in activity and "restartApp" in bridge,
+              "Account id is encrypted with Android Keystore": "rememberAccount" in store and "EDALL_OFFLINE_ACCOUNT_V1" in store,
               "Account-bound encryption authentication data": 'id + ":" + userId + ":"' in store,
               "Native library verifies Supabase session": "auth/v1/user" in bridge and "verifiedUserId.equalsIgnoreCase(userId)" in bridge,
-              "Offline player blocks screenshots": "FLAG_SECURE" in Path("android-project/app/src/main/java/app/lovable/edall/OfflinePlayerActivity.java").read_text(),
+              "Offline player blocks screenshots": "FLAG_SECURE" in player,
               "Account-scoped delete signature": "public static boolean delete(Context context, String id, String userId)" in store,
               "Delete checks manifest owner": 'item.optString("userId")' in store,
           }
@@ -3958,6 +4619,14 @@ jobs:
           print("PASS: Android bridge does not route through Piped, Invidious, or yt-dlp.")
           PY
 
+      - name: Add Android release updater source and private APK provider paths
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p android-project/app/src/main/java/app/lovable/edall
+          mkdir -p android-project/app/src/main/res/xml
+          cp android/AppUpdateManager.java android-project/app/src/main/java/app/lovable/edall/AppUpdateManager.java
+          cp android/res/xml/update_paths.xml android-project/app/src/main/res/xml/update_paths.xml
       - name: Verify Gradle Version
         run: gradle --version
 
@@ -4030,29 +4699,25 @@ jobs:
           path: android-project/app/build/outputs/apk/release/app-release-unsigned.apk
           if-no-files-found: error
 
-      - name: Publish APK to GitHub Releases (optional)
-        if: github.event_name != 'pull_request' && startsWith(github.ref, 'refs/heads/')
-        continue-on-error: true
+      - name: Publish signed APK to the Android update channel
+        if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
         env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          RELEASE_TAG: Education
-          RELEASE_TITLE: ED ALL Mobile Platform
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: Android
         run: |
           set -euo pipefail
-          test -f EdAll.apk
-
+          test -s EdAll.apk
+          VERSION_NAME="3.3.${GITHUB_RUN_NUMBER}"
+          VERSION_CODE=$((100000 + GITHUB_RUN_NUMBER))
+          RELEASE_TITLE="ED ALL Android v${VERSION_NAME}"
+          RELEASE_NOTES="$(printf 'ED ALL Android application release.\nandroidVersionName=%s\nandroidVersionCode=%s\n' "$VERSION_NAME" "$VERSION_CODE")"
           if gh release view "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
-            echo "Release '$RELEASE_TAG' exists; replacing APK asset."
-            if ! gh release upload "$RELEASE_TAG" EdAll.apk --clobber --repo "$GITHUB_REPOSITORY"; then
-              echo "::warning title=Release publishing failed::The APK build and artifact upload succeeded, but GitHub Release upload failed. Check Settings > Actions > General > Workflow permissions and select Read and write permissions."
-            fi
+            gh release upload "$RELEASE_TAG" EdAll.apk --clobber --repo "$GITHUB_REPOSITORY"
+            gh release edit "$RELEASE_TAG" --title "$RELEASE_TITLE" --notes "$RELEASE_NOTES" --repo "$GITHUB_REPOSITORY"
           else
-            echo "Release '$RELEASE_TAG' does not exist; creating it."
-            if ! gh release create "$RELEASE_TAG" EdAll.apk \
+            gh release create "$RELEASE_TAG" EdAll.apk \
               --title "$RELEASE_TITLE" \
-              --notes "Automated ED ALL Android APK build." \
+              --notes "$RELEASE_NOTES" \
               --target "$GITHUB_SHA" \
-              --repo "$GITHUB_REPOSITORY"; then
-              echo "::warning title=Release publishing failed::The APK build and artifact upload succeeded, but GitHub Release creation failed. Check Settings > Actions > General > Workflow permissions and select Read and write permissions."
-            fi
+              --repo "$GITHUB_REPOSITORY"
           fi

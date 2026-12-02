@@ -1,0 +1,44 @@
+<!doctype html>
+<html lang="ar" dir="rtl">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="color-scheme" content="dark">
+<title>ED-ALL — وضع عدم الاتصال</title>
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'self'">
+<style>
+:root{font-family:"Segoe UI",Tahoma,sans-serif;color:#f4f7fb;background:#0b1220}
+*{box-sizing:border-box}
+body{margin:0;min-height:100vh;display:grid;place-items:center;padding:24px;background:radial-gradient(ellipse at top right,#1b3b68 0,transparent 48%),linear-gradient(145deg,#0b1220,#121e31 65%,#0c1422)}
+main{width:min(100%,560px);padding:34px;border:1px solid rgba(148,163,184,.22);border-radius:28px;background:rgba(18,29,46,.88);box-shadow:0 26px 90px rgba(0,0,0,.38);text-align:center}
+.brand{display:flex;justify-content:center;align-items:center;gap:12px;margin-bottom:28px}
+.logo{display:grid;place-items:center;width:48px;height:48px;border-radius:16px;background:linear-gradient(135deg,#3b82f6,#2563eb);font-weight:900;font-size:21px;box-shadow:0 10px 28px rgba(37,99,235,.28)}
+.brand strong{font-size:18px;letter-spacing:.4px}
+.icon{width:84px;height:84px;margin:0 auto 18px;display:grid;place-items:center;border-radius:26px;background:rgba(245,158,11,.11);border:1px solid rgba(245,158,11,.22);color:#fbbf24;font-size:34px}
+h1{font-size:25px;margin:0 0 10px}
+p{color:#aebbd0;line-height:1.85;margin:0 auto 25px;max-width:420px}
+.actions{display:grid;grid-template-columns:1fr;gap:11px}
+button{width:100%;padding:15px 18px;border:1px solid #34445d;border-radius:14px;background:#1b2a40;color:#f5f8fd;font:inherit;font-weight:750;cursor:pointer;transition:transform .15s,background .15s}
+button:hover{transform:translateY(-1px);background:#263a56}
+button:disabled{opacity:.5;cursor:wait;transform:none}
+.primary{background:#2563eb;border-color:#3b82f6;box-shadow:0 9px 24px rgba(37,99,235,.18)}
+.primary:hover{background:#1d4ed8}
+.status{margin-top:18px;min-height:20px;color:#91bdf9;font-size:13px}
+@media(max-width:500px){main{padding:26px 20px;border-radius:22px}h1{font-size:22px}}
+</style>
+</head>
+<body>
+<main>
+  <div class="brand"><div class="logo">ED</div><strong>ED-ALL</strong></div>
+  <div class="icon" aria-hidden="true">⌁</div>
+  <h1>لا يوجد اتصال بالإنترنت</h1>
+  <p>تعذر الاتصال بالمنصة الآن. يمكنك إعادة تشغيل البرنامج والمحاولة مرة أخرى، أو فتح التنزيلات المحفوظة لمتابعة الدروس التي سبق أن حفظتها على هذا الجهاز.</p>
+  <div class="actions">
+    <button id="restart" class="primary">إعادة تشغيل البرنامج</button>
+    <button id="saved">التنزيلات المحفوظة</button>
+  </div>
+  <div id="status" class="status" role="status" aria-live="polite"></div>
+</main>
+<script src="./offline-start.js" defer></script>
+</body>
+</html>

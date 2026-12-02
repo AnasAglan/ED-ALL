@@ -7,6 +7,7 @@ const { Readable } = require('node:stream');
 const { fileURLToPath } = require('node:url');
 const { OfflineLibrary } = require('./offline-library.cjs');
 const { assertSafeStorageAvailable } = require('./safe-storage-adapter.cjs');
+const { createDesktopUpdater } = require('./updater.cjs');
 const ORIGIN = 'https://edall.lovable.app';
 const HOME = ORIGIN + '/ed_master.html';
 const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
@@ -14,7 +15,7 @@ const streams = new Map(), jobs = new Map(), cache = new Map();
 let windowRef, toolReady, offlineLibrary, activeOfflineUserId = null, offlineAccountSyncRevision = 0;
 let cachedPlatformHtml = null, platformRefreshPromise = null, platformRefreshStartedThisRun = false;
 // Versioned cache prevents a stale cache from an older installer from overriding this build.
-const getPlatformCachePath = () => path.join(app.getPath('userData'), 'platform-v2.6.2.html');
+const getPlatformCachePath = () => path.join(app.getPath('userData'), 'platform-v2.6.3.html');
 protocol.registerSchemesAsPrivileged([{ scheme: 'edmedia', privileges: { standard: true, secure: true, stream: true, supportFetchAPI: true, corsEnabled: true } }]);
 const singleInstanceLock = app.requestSingleInstanceLock();
 if (!singleInstanceLock) {
@@ -39,8 +40,10 @@ const frameAllowed = raw => {
 function isOfflineUiUrl(raw) {
   try {
     const url = new URL(raw);
-    return url.protocol === 'file:' &&
-      path.resolve(fileURLToPath(url)) === path.resolve(__dirname, 'offline.html');
+    if (url.protocol !== 'file:') return false;
+    const resolved = path.resolve(fileURLToPath(url));
+    return resolved === path.resolve(__dirname, 'offline.html') ||
+      resolved === path.resolve(__dirname, 'offline-start.html');
   } catch { return false; }
 }
 function assertMainFrame(event, allowOfflineUi = false) {
@@ -188,6 +191,65 @@ async function verifyOfflineAccountSession({ userId, accessToken, supabaseUrl, p
   return userId;
 }
 
+async function estimateRemoteSize(reference) {
+  if (!reference || typeof reference.url !== 'string') return null;
+  const headers = reference.headers || {};
+  try {
+    const head = await net.fetch(reference.url, {
+      method: 'HEAD',
+      headers,
+      redirect: 'follow',
+      signal: AbortSignal.timeout(12000),
+      bypassCustomProtocolHandlers: true
+    });
+    const value = Number(head.headers.get('content-length'));
+    if (head.ok && Number.isFinite(value) && value > 0) return value;
+  } catch (_) {}
+  try {
+    const rangeHeaders = { ...headers, Range: 'bytes=0-0' };
+    const probe = await net.fetch(reference.url, {
+      method: 'GET',
+      headers: rangeHeaders,
+      redirect: 'follow',
+      signal: AbortSignal.timeout(12000),
+      bypassCustomProtocolHandlers: true
+    });
+    const range = probe.headers.get('content-range') || '';
+    const total = Number((range.match(/\/(\d+)$/) || [])[1]);
+    if (probe.body) await probe.body.cancel().catch(() => {});
+    if (probe.ok && Number.isFinite(total) && total > 0) return total;
+  } catch (_) {}
+  return null;
+}
+
+async function ensureOfflineDiskSpace(videoReference, audioReference) {
+  await fs.mkdir(offlineLibrary.directory, { recursive: true });
+  let available;
+  try {
+    const stats = await fs.statfs(offlineLibrary.directory);
+    available = Number(stats.bavail) * Number(stats.bsize);
+  } catch {
+    throw new Error('تعذر التحقق من المساحة الحرة على الجهاز. تحقق من مساحة القرص قبل التنزيل.');
+  }
+  const [videoSize, audioSize] = await Promise.all([
+    estimateRemoteSize(videoReference),
+    estimateRemoteSize(audioReference)
+  ]);
+  const knownEstimate = (videoSize || 0) + (audioSize || 0);
+  const required = knownEstimate > 0
+    ? Math.ceil(knownEstimate * 1.15 + 64 * 1024 * 1024)
+    : 512 * 1024 * 1024;
+  if (available < required) {
+    const gb = value => (value / (1024 ** 3)).toFixed(2);
+    throw new Error(
+      'مساحة التخزين غير كافية. المساحة المتاحة: ' + gb(available) +
+      ' GB، والمساحة المقدّرة المطلوبة مع هامش أمان: ' + gb(required) +
+      ' GB. احذف بعض الملفات أو اختر جودة أقل ثم أعد المحاولة.'
+    );
+  }
+  return { availableBytes: available, estimatedBytes: knownEstimate || null, requiredBytes: required };
+}
+
 async function downloadOfflineVideo(id, height, courseId, lessonId, accessToken, supabaseUrl, publishableKey) {
   if (process.platform !== 'win32') {
     throw new Error('Encrypted offline downloads are currently supported on Windows only.');
@@ -199,23 +261,39 @@ async function downloadOfflineVideo(id, height, courseId, lessonId, accessToken,
   const userId = await authorizeOfflineDownload({
     courseId, lessonId, videoId: String(id), accessToken, supabaseUrl, publishableKey
   });
-  const bundle = await extract(String(id), false);
-  const selected = bundle.videos.find(item => item.h === Number(height));
-  if (!selected) throw new Error('The selected desktop video quality is unavailable.');
-  const video = getRegisteredStream(selected.url);
-  const audio = selected.hasAudio ? null : (bundle.audio ? getRegisteredStream(bundle.audio.url) : null);
-  if (!selected.hasAudio && !audio) throw new Error('This quality has no compatible audio stream and cannot be saved.');
-  const saved = await offlineLibrary.save({
-    userId,
-    title: bundle.title,
-    videoId: String(id),
-    height: selected.h,
-    video: { ...video, mimeType: selected.mimeType || video.mimeType || 'video/mp4' },
-    audio: audio ? { ...audio, mimeType: bundle.audio.mimeType || audio.mimeType || 'audio/mp4' } : null
-  });
-  await offlineLibrary.rememberAccount(userId);
-  activeOfflineUserId = userId;
-  return saved;
+  for (let attempt = 0; attempt < 2; attempt++) {
+    // YouTube media URLs are short-lived. Always refresh them immediately before
+    // download, then refresh once more if the provider rejects an expired URL.
+    const bundle = await extract(String(id), true);
+    const selected = bundle.videos.find(item => item.h === Number(height) && item.hasAudio === false);
+    if (!selected) throw new Error('The selected quality has no separate video-only stream.');
+    if (!bundle.audio || !bundle.audio.url) {
+      throw new Error('This video has no compatible separate audio stream and cannot be saved.');
+    }
+    const video = getRegisteredStream(selected.url);
+    const audio = getRegisteredStream(bundle.audio.url);
+    if (!video || !audio) throw new Error('The extracted media URLs expired. Please try the download again.');
+    await ensureOfflineDiskSpace(video, audio);
+    try {
+      const saved = await offlineLibrary.save({
+        userId,
+        title: bundle.title,
+        videoId: String(id),
+        height: selected.h,
+        video: { ...video, mimeType: selected.mimeType || video.mimeType || 'video/mp4' },
+        audio: { ...audio, mimeType: bundle.audio.mimeType || audio.mimeType || 'audio/mp4' }
+      });
+      await offlineLibrary.rememberAccount(userId);
+      activeOfflineUserId = userId;
+      return saved;
+    } catch (error) {
+      if (attempt === 0 && (error && (error.status === 403 || error.status === 410))) {
+        continue;
+      }
+      throw error;
+    }
+  }
+  throw new Error('تعذر تجديد روابط الفيديو. أعد المحاولة.');
 }
 
 async function prepareTools() {
@@ -241,8 +319,9 @@ function registerStream(format, commonHeaders) {
   const mimeType = format.vcodec === 'none'
     ? (format.ext === 'webm' ? 'audio/webm' : 'audio/mp4')
     : (format.ext === 'webm' ? 'video/webm' : 'video/mp4');
-  streams.set(token, { url: url.href, headers, expire, mimeType });
-  return { url: 'edmedia://stream/' + token, expire, mimeType };
+  const sizeBytes = Number(format.filesize || format.filesize_approx) || null;
+  streams.set(token, { url: url.href, headers, expire, mimeType, sizeBytes });
+  return { url: 'edmedia://stream/' + token, expire, mimeType, sizeBytes };
 }
 async function extract(id, force) {
   const previous = cache.get(id);
@@ -259,15 +338,22 @@ async function extract(id, force) {
     const audioFormat = usable.filter(f => f.vcodec === 'none' && f.acodec && f.acodec !== 'none' && ['m4a','webm','mp4'].includes(f.ext)).sort((a,b) => (b.abr || 0) - (a.abr || 0))[0];
     const heights = new Map();
     const rank = f => (String(f.vcodec).startsWith('avc1') ? 300000 : String(f.vcodec).startsWith('vp9') ? 200000 : 0) + (f.tbr || 0);
+    // Offline downloads are always split: video-only stream + audio-only stream.
+    // Never silently fall back to a muxed stream, because the native library stores
+    // each track in its own independently authenticated encrypted file.
     for (const f of usable) {
-      if (!f.height || !f.vcodec || f.vcodec === 'none' || !['mp4','webm'].includes(f.ext)) continue;
-      if (f.acodec === 'none' && !audioFormat) continue;
+      if (!f.height || !f.vcodec || f.vcodec === 'none' || f.acodec !== 'none' || !['mp4','webm'].includes(f.ext)) continue;
+      if (!audioFormat) continue;
       const old = heights.get(f.height);
       if (!old || rank(f) > rank(old)) heights.set(f.height, f);
     }
-    if (!heights.size) throw new Error('No playable video qualities');
-    const videos = [...heights.values()].sort((a,b) => b.height - a.height).map(f => ({ h: f.height, hasAudio: !!f.acodec && f.acodec !== 'none', ...registerStream(f, info.http_headers) }));
-    const audio = audioFormat ? registerStream(audioFormat, info.http_headers) : null;
+    if (!heights.size || !audioFormat) throw new Error('No separate video-only and audio-only formats are available for this video.');
+    const videos = [...heights.values()].sort((a,b) => b.height - a.height).map(f => ({
+      h: f.height,
+      hasAudio: false,
+      ...registerStream(f, info.http_headers)
+    }));
+    const audio = registerStream(audioFormat, info.http_headers);
     const result = { title: info.title || 'Video', videos, audio, expiresAt: Math.min(...videos.map(v => v.expire), audio ? audio.expire : Infinity) };
     cache.set(id, result);
     for (const [token, stream] of streams) if (stream.expire < Date.now()) streams.delete(token);
@@ -364,22 +450,44 @@ if (singleInstanceLock) app.whenReady().then(async () => {
     directory: path.join(app.getPath('userData'), 'offline-media'),
     safeStorage,
     fetchMedia: async reference => {
-      const upstream = await net.fetch(reference.url, {
-        headers: reference.headers,
-        signal: AbortSignal.timeout(2 * 60 * 60 * 1000),
-        redirect: 'error'
-      });
-      if (!upstream.ok || !upstream.body) {
-        return { status: upstream.status, body: null, contentType: reference.mimeType };
+      let lastStatus = 0;
+      for (let attempt = 0; attempt < 3; attempt++) {
+        try {
+          const upstream = await net.fetch(reference.url, {
+            headers: reference.headers,
+            signal: AbortSignal.timeout(2 * 60 * 60 * 1000),
+            redirect: 'follow',
+            bypassCustomProtocolHandlers: true
+          });
+          lastStatus = upstream.status;
+          if (upstream.ok && upstream.body) {
+            return {
+              status: upstream.status,
+              contentType: upstream.headers.get('content-type') || reference.mimeType,
+              contentRange: upstream.headers.get('content-range'),
+              body: Readable.fromWeb(upstream.body)
+            };
+          }
+          const shouldRetry = upstream.status === 429 || upstream.status >= 500;
+          if (upstream.body) await upstream.body.cancel().catch(() => {});
+          if (!shouldRetry || attempt === 2) {
+            return {
+              status: upstream.status,
+              body: null,
+              contentType: upstream.headers.get('content-type') || reference.mimeType,
+              contentRange: upstream.headers.get('content-range')
+            };
+          }
+        } catch (error) {
+          if (attempt === 2) throw error;
+        }
+        await new Promise(resolve => setTimeout(resolve, 500 * (attempt + 1)));
       }
-      return {
-        status: upstream.status,
-        contentType: upstream.headers.get('content-type') || reference.mimeType,
-        body: Readable.fromWeb(upstream.body)
-      };
+      return { status: lastStatus, body: null, contentType: reference.mimeType };
     }
   });
   activeOfflineUserId = await offlineLibrary.getRememberedAccount();
+  await offlineLibrary.purgeExpired().catch(error => console.warn('[ED-ALL Desktop] Expiry cleanup failed:', error && error.message));
 
   ipcMain.handle('edall:set-offline-account', async (event, userId, accessToken, supabaseUrl, publishableKey, revision) => {
     assertMainFrame(event);
@@ -408,6 +516,12 @@ if (singleInstanceLock) app.whenReady().then(async () => {
     assertMainFrame(event);
     return downloadOfflineVideo(id, height, courseId, lessonId, accessToken, supabaseUrl, publishableKey);
   });
+  ipcMain.handle('edall:find-offline', async (event, videoId) => {
+    assertMainFrame(event);
+    if (!UUID_PATTERN.test(String(activeOfflineUserId || ''))) return null;
+    const found = await offlineLibrary.findByVideoId(activeOfflineUserId, String(videoId || ''));
+    return found ? { found: true, id: found.id, title: found.title, height: found.height } : { found: false };
+  });
   ipcMain.handle('edall:list-offline', async event => {
     assertMainFrame(event, true);
     if (!UUID_PATTERN.test(String(activeOfflineUserId || ''))) {
@@ -431,9 +545,27 @@ if (singleInstanceLock) app.whenReady().then(async () => {
     await windowRef.loadFile(path.join(__dirname, 'offline.html'), { query: { userId } });
     return true;
   });
+  ipcMain.handle('edall:show-saved-downloads', async event => {
+    assertMainFrame(event, true);
+    if (!UUID_PATTERN.test(String(activeOfflineUserId || ''))) {
+      activeOfflineUserId = await offlineLibrary.getRememberedAccount();
+    }
+    await offlineLibrary.purgeExpired().catch(() => {});
+    await windowRef.loadFile(path.join(__dirname, 'offline.html'), {
+      query: { userId: UUID_PATTERN.test(String(activeOfflineUserId || '')) ? activeOfflineUserId : '' }
+    });
+    return true;
+  });
+  ipcMain.handle('edall:restart-app', async event => {
+    assertMainFrame(event, true);
+    app.relaunch();
+    setTimeout(() => app.exit(0), 50);
+    return true;
+  });
   ipcMain.handle('edall:return-to-platform', async event => {
     assertMainFrame(event, true);
-    await windowRef.loadURL(HOME);
+    try { await windowRef.loadURL(HOME); }
+    catch (_) { await showOffline(); }
     return true;
   });
     ipcMain.handle('edall:video-fullscreen', (event, enabled) => {
@@ -493,7 +625,7 @@ if (singleInstanceLock) app.whenReady().then(async () => {
     const range = request.headers.get('range');
     if (range && /^bytes=\d*-\d*$/.test(range)) headers.Range = range;
     try {
-      const upstream = await net.fetch(stream.url, { headers, signal: request.signal, redirect: 'error' });
+      const upstream = await net.fetch(stream.url, { headers, signal: request.signal, redirect: 'follow', bypassCustomProtocolHandlers: true });
       const out = new Headers();
       for (const key of ['content-type','content-length','content-range','accept-ranges']) { const value = upstream.headers.get(key); if (value) out.set(key, value); }
       out.set('Access-Control-Allow-Origin', ORIGIN);
@@ -535,17 +667,27 @@ if (singleInstanceLock) app.whenReady().then(async () => {
     if (!UUID_PATTERN.test(String(activeOfflineUserId || ''))) {
       activeOfflineUserId = await offlineLibrary.getRememberedAccount();
     }
-    return windowRef.loadFile(path.join(__dirname, 'offline.html'), {
+    await offlineLibrary.purgeExpired().catch(() => {});
+    return windowRef.loadFile(path.join(__dirname, 'offline-start.html'), {
       query: { userId: UUID_PATTERN.test(String(activeOfflineUserId || '')) ? activeOfflineUserId : '' }
     });
   };
-  windowRef.webContents.on('did-fail-load', (_e, code, _d, url, isMain) => { if (isMain && code !== -3 && !String(url).startsWith('file:')) showOffline().catch(error => console.warn('[ED-ALL Desktop] Offline library could not open:', error && error.message)); });
+  windowRef.webContents.on('did-fail-load', (_e, code, _d, url, isMain) => {
+    if (isMain && code !== -3 && !String(url).startsWith('file:')) {
+      showOffline().catch(error => console.warn('[ED-ALL Desktop] Offline page could not open:', error && error.message));
+    }
+  });
   // Loading the homepage invokes platformSnapshot(), which checks the live website first
   // and falls back to the last validated local copy if the network check fails.
   try {
     await windowRef.loadURL(HOME);
   } catch (_) {
     await showOffline();
+  }
+  // Run the release check on every packaged Windows launch. A deferred update is offered again next time.
+  if (process.platform === 'win32' && app.isPackaged) {
+    const desktopUpdater = createDesktopUpdater({ app, dialog: require('electron').dialog, net, getWindow: () => windowRef });
+    desktopUpdater.checkForUpdates().catch(error => console.warn('[ED-ALL Desktop] Update check:', error && error.message));
   }
 }).catch(() => app.quit());
 if (singleInstanceLock) {

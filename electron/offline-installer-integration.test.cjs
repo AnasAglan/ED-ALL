@@ -24,7 +24,10 @@ test('offline download is authorized against the current ED-ALL account and exac
     "offlineLibrary.list(activeOfflineUserId)",
     "offlineLibrary.remove(id, activeOfflineUserId)"
   ]) assert.ok(main.includes(marker), `main process is missing ${marker}`);
-  assert.ok(main.indexOf("authorizeOfflineDownload({") < main.indexOf("const bundle = await extract(String(id), false)"));
+  assert.ok(main.indexOf("authorizeOfflineDownload({") < main.indexOf("const bundle = await extract(String(id), true)"));
+  assert.match(main, /acodec\s*!==\s*\x27none\x27/);
+  assert.match(main, /hasAudio:\s*false/);
+  assert.match(main, /audioFormat/);;
 });
 
 test('Production and Staging offline downloads use their isolated JWT/RLS authorization Workers', () => {
@@ -68,8 +71,8 @@ test('preload exposes bounded download, account-sync and local library operation
 
 test('installer copies all runtime modules and requires explicit release confirmation', () => {
   for (const file of [
-    'main.cjs','preload.cjs','offline-library.cjs','offline-vault.cjs',
-    'safe-storage-adapter.cjs','offline.html','offline.js'
+    'main.cjs','preload.cjs','updater.cjs','offline-library.cjs','offline-vault.cjs',
+    'safe-storage-adapter.cjs','offline.html','offline.js','offline-start.html','offline-start.js'
   ]) assert.ok(workflow.includes(`'${file}'`), `installer source list is missing ${file}`);
   assert.ok(workflow.includes('confirm_build'));
   assert.ok(publishWorkflow.includes('confirm_public_release'));
@@ -87,16 +90,27 @@ test('Windows desktop bundle pins a current yt-dlp build and verifies native-too
 
 test('public Windows release rejects feature-branch or stale installer artifacts before download', () => {
   for (const marker of [
-    'Verify selected build run is the current successful main installer build',
+    'Verify selected or completed main build run is the current successful installer build',
     '.head_branch',
     '.head_sha',
     '.workflow_id',
     'actions/runs/$BUILD_RUN_ID/artifacts',
-    'EdAll-Desktop-Installer-v2.6.2',
+    'EdAll-Desktop-Installer-v2.6.3',
     'expired'
   ]) assert.ok(publishWorkflow.includes(marker), `release gate is missing ${marker}`);
 });
 
+
+test('packaged Windows app checks stable GitHub releases on every launch and validates downloaded installer digests', () => {
+  const updater = read('updater.cjs');
+  assert.ok(main.includes("require('./updater.cjs')"));
+  assert.ok(main.includes('desktopUpdater.checkForUpdates()'));
+  assert.ok(updater.includes('/releases/tags/Education'));
+  assert.ok(updater.includes('asset.digest'));
+  assert.ok(updater.includes('SHA-256 verification'));
+  assert.ok(updater.includes('buttons: [\'تنزيل وتثبيت الآن\', \'لاحقًا\']'));
+  assert.ok(updater.includes('app.quit()'));
+});
 
 test('Windows installer uses the version-controlled icon rather than fetching it through production Cloudflare', () => {
   assert.ok(workflow.includes("Copy-Item 'assets\\edall.ico' 'staging\\icon.ico'"));
@@ -106,7 +120,7 @@ test('Windows installer uses the version-controlled icon rather than fetching it
 
 test('Windows installer fetches its offline platform snapshot from a pinned source commit, not production Cloudflare', () => {
   assert.ok(workflow.includes('raw.githubusercontent.com/AnasAglan/edall/'));
-  assert.ok(workflow.includes('$platformCommit = "ce5a0efefcab167e46921ff1093eb40949dd6b95"'));
+  assert.ok(workflow.includes('$platformCommit = "cc207082ca5ad2ce4173fcb9e56240018248edb0"'));
   assert.ok(workflow.includes('$platformUri = "https://raw.githubusercontent.com/AnasAglan/edall/$platformCommit/public/ed_master.html"'));
   assert.equal(workflow.includes('edall.lovable.app/ed_master.html'), false);
 });
