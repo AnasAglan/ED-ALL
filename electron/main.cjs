@@ -7,6 +7,7 @@ const { Readable } = require('node:stream');
 const { fileURLToPath } = require('node:url');
 const { OfflineLibrary } = require('./offline-library.cjs');
 const { assertSafeStorageAvailable } = require('./safe-storage-adapter.cjs');
+const { createDesktopUpdater } = require('./updater.cjs');
 const ORIGIN = 'https://edall.lovable.app';
 const HOME = ORIGIN + '/ed_master.html';
 const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
@@ -682,6 +683,11 @@ if (singleInstanceLock) app.whenReady().then(async () => {
     await windowRef.loadURL(HOME);
   } catch (_) {
     await showOffline();
+  }
+  // Run the release check on every packaged Windows launch. A deferred update is offered again next time.
+  if (process.platform === 'win32' && app.isPackaged) {
+    const desktopUpdater = createDesktopUpdater({ app, dialog: require('electron').dialog, net, getWindow: () => windowRef });
+    desktopUpdater.checkForUpdates().catch(error => console.warn('[ED-ALL Desktop] Update check:', error && error.message));
   }
 }).catch(() => app.quit());
 if (singleInstanceLock) {
