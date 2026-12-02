@@ -792,7 +792,9 @@ jobs:
                       .header("User-Agent", "Mozilla/5.0 (Linux; Android 14; Mobile) AppleWebKit/537.36 Chrome/128.0.0.0 Mobile Safari/537.36")
                       .build();
 
-                  try (Response response = HTTP.newCall(request).execute()) {
+                  Call call = HTTP.newCall(request);
+                  if (control != null) control.setActiveCall(call);
+                  try (Response response = call.execute()) {
                       if (!response.isSuccessful()) {
                           throw new Exception("YouTube stream download failed (HTTP " + response.code() + ").");
                       }
@@ -817,7 +819,11 @@ jobs:
                           output.write(new byte[IV_LENGTH + TAG_LENGTH]);
 
                           int count;
-                          while ((count = readChunk(input, plainBuffer)) > 0) {
+                          while (true) {
+                              if (control != null) control.checkpoint();
+                              count = readChunk(input, plainBuffer);
+                              if (count <= 0) break;
+                              if (control != null) control.checkpoint();
                               written += count;
                               if (written > MAX_DOWNLOAD_BYTES) {
                                   Arrays.fill(plainBuffer, (byte) 0);
@@ -836,6 +842,8 @@ jobs:
                               Arrays.fill(sealed, (byte) 0);
                               Arrays.fill(plainBuffer, 0, count, (byte) 0);
                               chunkIndex++;
+                              if (progress != null) progress.onProgress(baseBytes + written, totalBytes, trackRole);
+                              if (control != null) control.checkpoint();
                           }
 
                           output.flush();
@@ -899,6 +907,8 @@ jobs:
                       metadataFile.delete();
                       metadataTemp.delete();
                       throw error;
+                  } finally {
+                      if (control != null) control.clearActiveCall(call);
                   }
               }
 
