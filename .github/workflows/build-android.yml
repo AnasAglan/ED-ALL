@@ -606,6 +606,8 @@ jobs:
                   JSONObject result = new JSONObject();
                   result.put("availableBytes", available);
                   result.put("estimatedBytes", estimate > 0 ? estimate : JSONObject.NULL);
+                  result.put("videoBytes", videoBytes > 0 ? videoBytes : JSONObject.NULL);
+                  result.put("audioBytes", audioBytes > 0 ? audioBytes : JSONObject.NULL);
                   result.put("requiredBytes", required);
                   result.put("sizeKnown", estimate > 0);
                   return result;
@@ -619,6 +621,20 @@ jobs:
                   int height,
                   String videoUrl,
                   String audioUrl
+              ) throws Exception {
+                  return downloadBundle(context, userId, videoId, title, height, videoUrl, audioUrl, null, null);
+              }
+
+              public static JSONObject downloadBundle(
+                  Context context,
+                  String userId,
+                  String videoId,
+                  String title,
+                  int height,
+                  String videoUrl,
+                  String audioUrl,
+                  DownloadControl control,
+                  ProgressListener progress
               ) throws Exception {
                   if (userId == null || !userId.matches("(?i)[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}")) {
                       throw new Exception("تعذر ربط الفيديو بالحساب الحالي.");
@@ -634,8 +650,14 @@ jobs:
                   JSONObject videoTrack = null;
                   JSONObject audioTrack = null;
                   try {
-                      videoTrack = downloadTrack(context, userId, videoId, title, height, videoUrl, "video", bundleId);
-                      audioTrack = downloadTrack(context, userId, videoId, title, height, audioUrl, "audio", bundleId);
+                      long totalExpected = space.optLong("estimatedBytes", -1L);
+                      if (control != null) control.checkpoint();
+                      videoTrack = downloadTrack(context, userId, videoId, title, height, videoUrl, "video", bundleId,
+                          control, progress, 0L, totalExpected);
+                      long videoBytesWritten = videoTrack.optLong("sizeBytes", 0L);
+                      if (control != null) control.checkpoint();
+                      audioTrack = downloadTrack(context, userId, videoId, title, height, audioUrl, "audio", bundleId,
+                          control, progress, videoBytesWritten, totalExpected);
                       long now = System.currentTimeMillis();
                       JSONObject bundle = new JSONObject();
                       bundle.put("id", bundleId);
@@ -721,6 +743,24 @@ jobs:
                   String streamUrl,
                   String trackRole,
                   String bundleId
+              ) throws Exception {
+                  return downloadTrack(context, userId, videoId, title, height, streamUrl, trackRole, bundleId,
+                      null, null, 0L, -1L);
+              }
+
+              private static JSONObject downloadTrack(
+                  Context context,
+                  String userId,
+                  String videoId,
+                  String title,
+                  int height,
+                  String streamUrl,
+                  String trackRole,
+                  String bundleId,
+                  DownloadControl control,
+                  ProgressListener progress,
+                  long baseBytes,
+                  long totalBytes
               ) throws Exception {
                   if (userId == null || !userId.matches("(?i)[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}")) {
                       throw new Exception("تعذر ربط الفيديو بالحساب الحالي.");
