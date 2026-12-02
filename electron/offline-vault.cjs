@@ -30,7 +30,7 @@ async function writeBuffer(handle, buffer) {
  * The AES key is wrapped by Electron safeStorage (Windows DPAPI) before it is
  * returned. No plaintext temp file is created.
  */
-async function encryptMediaStream({ source, filePath, safeStorage, contentType }) {
+async function encryptMediaStream({ source, filePath, safeStorage, contentType, control = null, onProgress = null, baseBytes = 0, totalBytes = null }) {
   await assertSafeStorageAvailable(safeStorage);
   if (!source || typeof source[Symbol.asyncIterator] !== 'function') {
     throw new TypeError('A readable media stream is required.');
@@ -78,6 +78,7 @@ async function encryptMediaStream({ source, filePath, safeStorage, contentType }
     });
     fileOffset += RECORD_HEADER_BYTES + encrypted.length;
     plainOffset += plain.length;
+    if (typeof onProgress === 'function') onProgress(Number(baseBytes || 0) + plainOffset, Number.isFinite(Number(totalBytes)) && Number(totalBytes) > 0 ? Number(totalBytes) : null);
     encrypted.fill(0);
     plain.fill(0);
   };
@@ -88,6 +89,7 @@ async function encryptMediaStream({ source, filePath, safeStorage, contentType }
     await writeBuffer(handle, MAGIC);
 
     for await (const raw of source) {
+      if (control && typeof control.checkpoint === 'function') await control.checkpoint();
       const incoming = Buffer.isBuffer(raw) ? raw : Buffer.from(raw);
       let data = pending.length ? Buffer.concat([pending, incoming]) : incoming;
       let offset = 0;
@@ -98,6 +100,7 @@ async function encryptMediaStream({ source, filePath, safeStorage, contentType }
       pending = offset < data.length ? Buffer.from(data.subarray(offset)) : Buffer.alloc(0);
     }
     if (pending.length) await writeChunk(pending);
+    if (control && typeof control.checkpoint === 'function') await control.checkpoint();
     if (plainOffset === 0) throw new Error('The provider returned an empty media stream.');
 
     await handle.sync();
