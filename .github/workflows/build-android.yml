@@ -249,6 +249,7 @@ jobs:
           import org.schabi.newpipe.extractor.exceptions.ReCaptchaException;
 
           import java.io.IOException;
+          import java.io.InterruptedIOException;
           import java.util.*;
           import java.util.concurrent.TimeUnit;
 
@@ -371,6 +372,7 @@ jobs:
           import javax.crypto.SecretKey;
           import javax.crypto.spec.GCMParameterSpec;
 
+          import okhttp3.Call;
           import okhttp3.OkHttpClient;
           import okhttp3.Request;
           import okhttp3.Response;
@@ -389,13 +391,63 @@ jobs:
               private static final long MAX_DOWNLOAD_BYTES = 2L * 1024L * 1024L * 1024L;
               private static final OkHttpClient HTTP = new OkHttpClient.Builder()
                   .connectTimeout(25, java.util.concurrent.TimeUnit.SECONDS)
-                  .readTimeout(90, java.util.concurrent.TimeUnit.SECONDS)
-                  .callTimeout(35, java.util.concurrent.TimeUnit.MINUTES)
+                  .readTimeout(2, java.util.concurrent.TimeUnit.HOURS)
+                  .callTimeout(2, java.util.concurrent.TimeUnit.HOURS)
                   .followRedirects(true)
                   .followSslRedirects(true)
                   .build();
 
               private OfflineMediaStore() {}
+
+              public interface ProgressListener {
+                  void onProgress(long bytesDownloaded, long totalBytes, String stage);
+              }
+
+              public static final class DownloadControl {
+                  private boolean paused;
+                  private boolean cancelled;
+                  private Call activeCall;
+
+                  public synchronized void checkpoint() throws IOException {
+                      while (paused && !cancelled) {
+                          try { wait(); }
+                          catch (InterruptedException error) {
+                              Thread.currentThread().interrupt();
+                              throw new InterruptedIOException("Offline download interrupted.");
+                          }
+                      }
+                      if (cancelled) throw new InterruptedIOException("Offline download cancelled.");
+                  }
+
+                  public synchronized void pause() { if (!cancelled) paused = true; }
+
+                  public synchronized void resume() {
+                      paused = false;
+                      notifyAll();
+                  }
+
+                  public void cancel() {
+                      Call call;
+                      synchronized (this) {
+                          cancelled = true;
+                          paused = false;
+                          call = activeCall;
+                          notifyAll();
+                      }
+                      if (call != null) call.cancel();
+                  }
+
+                  public synchronized boolean isCancelled() { return cancelled; }
+
+                  public synchronized void setActiveCall(Call call) {
+                      activeCall = call;
+                      if (cancelled && call != null) call.cancel();
+                  }
+
+                  public synchronized void clearActiveCall(Call call) {
+                      if (activeCall == call) activeCall = null;
+                  }
+              }
 
               private static File root(Context context) throws Exception {
                   File directory = new File(context.getNoBackupFilesDir(), "edall-offline-media");
