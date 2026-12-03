@@ -18,7 +18,6 @@ import android.widget.TextView;
 import android.widget.Toast;
 
 import androidx.core.content.FileProvider;
-import androidx.lifecycle.LifecycleOwner;
 import androidx.work.BackoffPolicy;
 import androidx.work.Constraints;
 import androidx.work.Data;
@@ -179,7 +178,17 @@ public final class AppUpdateManager {
     }
 
     private void saveReleaseMetadata(long versionCode, String version, String url, String digest, long size) {
-        activity.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
+        android.content.SharedPreferences prefs = activity.getSharedPreferences(PREFS, Context.MODE_PRIVATE);
+        long previousVersionCode = prefs.getLong("versionCode", -1L);
+        if (previousVersionCode > 0 && previousVersionCode != versionCode) {
+            String oldWorkId = prefs.getString("workId", "");
+            try {
+                if (!oldWorkId.isEmpty()) workManager.cancelWorkById(UUID.fromString(oldWorkId));
+            } catch (Exception ignored) {}
+            deleteUpdateFiles(prefs.getString("version", ""));
+            prefs.edit().remove("workId").remove("etag").remove("lastModified").putString("status", "available").apply();
+        }
+        prefs.edit()
             .putLong("versionCode", versionCode)
             .putString("version", version)
             .putString("url", url)
@@ -427,8 +436,9 @@ public final class AppUpdateManager {
                 if (!workId.isEmpty()) {
                     WorkInfo info = workManager.getWorkInfoById(UUID.fromString(workId)).get(3, TimeUnit.SECONDS);
                     if (info != null) {
-                        if (info.getState() == WorkInfo.State.RUNNING) status = "downloading";
-                        else if (info.getState() == WorkInfo.State.ENQUEUED || info.getState() == WorkInfo.State.BLOCKED) status = "downloading";
+                        if (info.getState() == WorkInfo.State.RUNNING ||
+                            info.getState() == WorkInfo.State.ENQUEUED ||
+                            info.getState() == WorkInfo.State.BLOCKED) status = "downloading";
                         else if (info.getState() == WorkInfo.State.SUCCEEDED) status = "ready";
                         else if (info.getState() == WorkInfo.State.FAILED) {
                             status = "failed";
@@ -440,12 +450,18 @@ public final class AppUpdateManager {
                         speed = progress.getDouble(AppUpdateDownloadWorker.PROGRESS_SPEED, 0d);
                     }
                 }
+                if ("paused".equals(status) || "available".equals(status)) {
+                    downloaded = partialApk(version).isFile() ? partialApk(version).length() : 0L;
+                }
                 if ("ready".equals(status)) {
                     File apk = finalApk(version);
                     if (!apk.isFile() || !verifySha256(apk, prefs.getString("digest", ""))) {
                         status = "failed";
                         error = "تعذر التحقق من ملف التحديث المحفوظ. أعد تنزيله.";
                         apk.delete();
+                    } else {
+                        downloaded = apk.length();
+                        total = apk.length();
                     }
                 }
                 prefs.edit().putString("status", status).apply();
@@ -482,12 +498,12 @@ public final class AppUpdateManager {
         sizeText.setText(formatSize(downloaded) + " / " + (total > 0 ? formatSize(total) : "يُحسب الحجم") + "  •  " + percent + "%");
         speedText.setText("السرعة: " + (speed > 0 ? formatSize((long) speed) + "/s" : "—"));
 
-        primaryButton.setVisibility(View.VISIBLE);
+        boolean showPrimary = "available".equals(status) || "ready".equals(status) || "failed".equals(status);
+        primaryButton.setVisibility(showPrimary ? View.VISIBLE : View.GONE);
         pauseButton.setVisibility(("downloading".equals(status) || "paused".equals(status)) ? View.VISIBLE : View.GONE);
         cancelButton.setVisibility(("downloading".equals(status) || "paused".equals(status) || "failed".equals(status)) ? View.VISIBLE : View.GONE);
         primaryButton.setText("ready".equals(status) ? "تثبيت الآن" :
-            ("paused".equals(status) ? "استئناف التنزيل" :
-                ("failed".equals(status) ? "إعادة المحاولة" : "تنزيل التحديث")));
+            ("failed".equals(status) ? "إعادة المحاولة" : "تنزيل التحديث"));
         pauseButton.setText("paused".equals(status) ? "استئناف التنزيل" : "إيقاف مؤقت");
     }
 
