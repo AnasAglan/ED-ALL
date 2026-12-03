@@ -42,7 +42,8 @@ function isTrustedReleaseAsset(rawUrl) {
   try {
     const url = new URL(rawUrl);
     return url.protocol === 'https:' && url.hostname === 'github.com' &&
-      url.username === '' && url.password === '' && !url.port;
+      url.username === '' && url.password === '' && !url.port &&
+      url.pathname === '/AnasAglan/ED-ALL/releases/download/Education/EdAll-Setup.exe';
   } catch {
     return false;
   }
@@ -226,12 +227,28 @@ function createDesktopUpdater(dependencies = {}) {
       return publicState(state);
     }
 
-    if (!job || job.exists === false) {
-      state.status = 'failed';
-      state.error = 'لم تعد مهمة تنزيل التحديث موجودة في Windows. يمكنك بدء التنزيل من جديد.';
-      state.jobId = null;
-      await writeSavedState(state);
-      return publicState(state);
+    if (!job || job.exists === false || job.state === 'Acknowledged') {
+      // Recover the narrow crash window where BITS completed the transfer and the
+      // installer file was committed, but this process exited before saving "ready".
+      try {
+        await verifyInstaller(state);
+        const stat = await fsp.stat(state.installerPath);
+        state.status = 'ready';
+        state.bytesDownloaded = stat.size;
+        state.totalBytes = stat.size;
+        state.jobId = null;
+        state.error = null;
+        speedSamples.clear();
+        await writeSavedState(state);
+        return publicState(state);
+      } catch (_) {
+        state.status = 'failed';
+        state.error = 'لم تعد مهمة تنزيل التحديث موجودة، وتعذر التحقق من ملف التثبيت. يمكنك إعادة التنزيل.';
+        state.jobId = null;
+        await fsp.rm(state.installerPath, { force: true }).catch(() => {});
+        await writeSavedState(state);
+        return publicState(state);
+      }
     }
 
     if (!ALLOWED_JOB_STATES.has(job.state)) {
