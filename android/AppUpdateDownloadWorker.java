@@ -139,6 +139,7 @@ public final class AppUpdateDownloadWorker extends Worker {
             long contentLength = body.contentLength();
             long totalBytes = UpdateTransferPolicy.parseTotalBytes(
                 response.header("Content-Range"), contentLength, append ? offset : 0L);
+            if (totalBytes <= 0 && expectedBytes > 0) totalBytes = expectedBytes;
             if (expectedBytes > 0 && totalBytes > 0 && expectedBytes != totalBytes) {
                 response.close();
                 partial.delete();
