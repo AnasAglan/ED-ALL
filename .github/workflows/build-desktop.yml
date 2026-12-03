@@ -1,5 +1,5 @@
-name: Build EdAll Desktop Installer v2.6.4
-run-name: Build EdAll Desktop Installer v2.6.4
+name: Build EdAll Desktop Installer v2.6.5
+run-name: Build EdAll Desktop Installer v2.6.5
 on:
   push:
     branches: [main]
@@ -67,7 +67,7 @@ jobs:
           Copy-Item 'staging\icon.ico' (Join-Path $appRoot 'icon.ico') -Force
           Invoke-WebRequest -Uri "https://github.com/electron/rcedit/releases/download/v2.0.0/rcedit-x64.exe" -OutFile 'rcedit-x64.exe'
           if (-not (Test-Path 'rcedit-x64.exe') -or (Get-Item 'rcedit-x64.exe').Length -lt 100000) { throw 'rcedit download failed.' }
-          & '.\rcedit-x64.exe' 'staging\runtime\EdAll.exe' --set-icon 'staging\icon.ico' --set-file-version '2.6.4' --set-product-version '2.6.4' --set-version-string 'ProductName' 'EdAll' --set-version-string 'FileDescription' 'EdAll Education Desktop'
+          & '.\rcedit-x64.exe' 'staging\runtime\EdAll.exe' --set-icon 'staging\icon.ico' --set-file-version '2.6.5' --set-product-version '2.6.5' --set-version-string 'ProductName' 'EdAll' --set-version-string 'FileDescription' 'EdAll Education Desktop'
           if ($LASTEXITCODE -ne 0) { throw 'Could not embed the EdAll icon/version resources in EdAll.exe.' }
           Remove-Item 'rcedit-x64.exe' -Force
 
@@ -145,7 +145,7 @@ jobs:
           {
             "name": "edall-desktop",
             "productName": "EdAll",
-            "version": "2.6.4",
+            "version": "2.6.5",
             "private": true,
             "main": "main.cjs"
           }
@@ -178,12 +178,12 @@ jobs:
           node --check 'staging\runtime\resources\app\updater.cjs'
           if ($LASTEXITCODE -ne 0) { throw 'updater.cjs failed JavaScript syntax validation.' }
           $package = Get-Content 'staging\runtime\resources\app\package.json' -Raw | ConvertFrom-Json
-          if ($package.main -ne 'main.cjs' -or $package.version -ne '2.6.4') { throw 'package.json fields are invalid.' }
+          if ($package.main -ne 'main.cjs' -or $package.version -ne '2.6.5') { throw 'package.json fields are invalid.' }
           $preloadText = Get-Content 'staging\runtime\resources\app\preload.cjs' -Raw
           if ($preloadText.Contains('stopImmediatePropagation') -or $preloadText.Contains('installEditableInputCompatibility')) { throw 'A keyboard-event interception that may block essay inputs is still present.' }
           if (-not $preloadText.Contains('contextBridge.exposeInMainWorld')) { throw 'The desktop preload bridge is missing.' }
           $mainText = Get-Content 'staging\runtime\resources\app\main.cjs' -Raw
-          if (-not $mainText.Contains('platform-v2.6.4.html')) { throw 'Versioned platform cache configuration is missing.' }
+          if (-not $mainText.Contains('platform-v2.6.5.html')) { throw 'Versioned platform cache configuration is missing.' }
           if (-not $mainText.Contains('const latest = await refreshPlatformCacheOnce()')) { throw 'The app must check the live website on every launch.' }
           if (-not $mainText.Contains('desktopUpdater.checkForUpdates()')) { throw 'The app must check for desktop release updates on every launch.' }
           if (-not (Test-Path 'staging\runtime\resources\app\updater.cjs')) { throw 'The packaged desktop self-updater is missing.' }
@@ -240,7 +240,7 @@ jobs:
           $manifest = @"
           <?xml version="1.0" encoding="utf-8"?>
           <Package xmlns="http://schemas.microsoft.com/appx/manifest/foundation/windows10" xmlns:uap="http://schemas.microsoft.com/appx/manifest/uap/windows10" xmlns:desktop="http://schemas.microsoft.com/appx/manifest/desktop/windows10" xmlns:rescap="http://schemas.microsoft.com/appx/manifest/foundation/windows10/restrictedcapabilities" IgnorableNamespaces="uap desktop rescap">
-            <Identity Name="$identity" Publisher="$publisher" Version="2.6.4.0" ProcessorArchitecture="x64" />
+            <Identity Name="$identity" Publisher="$publisher" Version="2.6.5.0" ProcessorArchitecture="x64" />
             <Properties>
               <DisplayName>EdAll</DisplayName>
               <PublisherDisplayName>$publisherDisplay</PublisherDisplayName>
@@ -351,7 +351,7 @@ jobs:
       - name: Upload Installer Artifact
         uses: actions/upload-artifact@v4
         with:
-          name: EdAll-Desktop-Installer-v2.6.4
+          name: EdAll-Desktop-Installer-v2.6.5
           path: EdAll-Setup.exe
           if-no-files-found: error
           retention-days: 30
@@ -360,7 +360,7 @@ jobs:
         if: ${{ hashFiles('EdAll-Store.msix') != '' }}
         uses: actions/upload-artifact@v4
         with:
-          name: EdAll-Store-MSIX-v2.6.4
+          name: EdAll-Store-MSIX-v2.6.5
           path: EdAll-Store.msix
           if-no-files-found: error
           retention-days: 30
