@@ -74,6 +74,7 @@ async function makeFixture(t, options = {}) {
         return new Response(JSON.stringify(release), { status: 200 });
       }
     },
+    dialog: { async showMessageBox() { return { response: 1 }; } },
     runBits,
     spawn(file, args, spawnOptions) {
       spawnedPath = file;
