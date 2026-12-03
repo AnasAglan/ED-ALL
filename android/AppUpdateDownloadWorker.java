@@ -109,7 +109,17 @@ public final class AppUpdateDownloadWorker extends Worker {
                 previousEtag, response.header("ETag"),
                 previousModified, response.header("Last-Modified"));
 
-            if (offset > 0 && !append && response.code() == 206) {
+            if (offset > 0 && response.code() == 416) {
+                // The server no longer accepts the saved byte range; restart cleanly.
+                response.close();
+                partial.delete();
+                offset = 0L;
+                prefs.edit().remove("etag").remove("lastModified").apply();
+                response = execute(new Request.Builder().url(url)
+                    .header("User-Agent", "ED-ALL-Android-Updater")
+                    .header("Accept", "application/octet-stream")
+                    .get().build());
+            } else if (offset > 0 && !append && response.code() == 206) {
                 response.close();
                 partial.delete();
                 offset = 0L;
