@@ -9,7 +9,6 @@ on:
       - '.github/workflows/build-android.yml'
       - 'android/**'
       - 'android-test/**'
-      - 'android-test/**'
   push:
     branches:
       - main
