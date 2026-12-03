@@ -12,11 +12,11 @@ const ORIGIN = 'https://edall.lovable.app';
 const HOME = ORIGIN + '/ed_master.html';
 const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 const streams = new Map(), jobs = new Map(), cache = new Map();
-let windowRef, downloadsWindowRef, toolReady, offlineLibrary, activeOfflineUserId = null, offlineAccountSyncRevision = 0;
+let windowRef, downloadsWindowRef, updaterWindowRef, desktopUpdater, toolReady, offlineLibrary, activeOfflineUserId = null, offlineAccountSyncRevision = 0;
 const offlineDownloadJobs = new Map();
 let cachedPlatformHtml = null, platformRefreshPromise = null, platformRefreshStartedThisRun = false;
 // Versioned cache prevents a stale cache from an older installer from overriding this build.
-const getPlatformCachePath = () => path.join(app.getPath('userData'), 'platform-v2.6.4.html');
+const getPlatformCachePath = () => path.join(app.getPath('userData'), 'platform-v2.6.5.html');
 protocol.registerSchemesAsPrivileged([{ scheme: 'edmedia', privileges: { standard: true, secure: true, stream: true, supportFetchAPI: true, corsEnabled: true } }]);
 const singleInstanceLock = app.requestSingleInstanceLock();
 if (!singleInstanceLock) {
@@ -69,6 +69,52 @@ function assertDownloadsFrame(event) {
     event.senderFrame !== event.sender.mainFrame ||
     !isOfflineUiUrl(event.senderFrame.url)
   ) throw new Error('Access denied');
+}
+
+
+function isUpdaterUiUrl(raw) {
+  try {
+    const url = new URL(raw);
+    if (url.protocol !== 'file:') return false;
+    return path.resolve(fileURLToPath(url)) === path.resolve(__dirname, 'updater.html');
+  } catch { return false; }
+}
+
+function assertUpdaterFrame(event) {
+  if (
+    !updaterWindowRef ||
+    updaterWindowRef.isDestroyed() ||
+    event.sender !== updaterWindowRef.webContents ||
+    event.senderFrame !== event.sender.mainFrame ||
+    !isUpdaterUiUrl(event.senderFrame.url)
+  ) throw new Error('Access denied');
+}
+
+async function openUpdaterWindow() {
+  if (updaterWindowRef && !updaterWindowRef.isDestroyed()) {
+    updaterWindowRef.show();
+    updaterWindowRef.focus();
+    return true;
+  }
+  updaterWindowRef = new BrowserWindow({
+    width: 640, height: 580, minWidth: 520, minHeight: 520,
+    title: 'ED-ALL — تحديث البرنامج',
+    icon: path.join(__dirname, 'icon.ico'),
+    autoHideMenuBar: true,
+    resizable: true,
+    webPreferences: {
+      preload: path.join(__dirname, 'updater-preload.cjs'),
+      contextIsolation: true, sandbox: true, nodeIntegration: false,
+      webviewTag: false, devTools: false
+    }
+  });
+  updaterWindowRef.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
+  updaterWindowRef.webContents.on('will-navigate', (event, raw) => {
+    if (!isUpdaterUiUrl(raw)) event.preventDefault();
+  });
+  updaterWindowRef.on('closed', () => { updaterWindowRef = null; });
+  await updaterWindowRef.loadFile(path.join(__dirname, 'updater.html'));
+  return true;
 }
 
 function publishOfflineDownload(job) {
@@ -757,6 +803,37 @@ if (singleInstanceLock) app.whenReady().then(async () => {
     const job = offlineDownloadJobs.get(String(id || ''));
     return job ? job.cancel() : false;
   });
+
+  ipcMain.handle('edall-updater:get-state', async event => {
+    assertUpdaterFrame(event);
+    if (!desktopUpdater) return { status: 'none' };
+    return desktopUpdater.getState();
+  });
+  ipcMain.handle('edall-updater:start', async event => {
+    assertUpdaterFrame(event);
+    if (!desktopUpdater) throw new Error('مدير تحديث Windows غير متاح.');
+    return desktopUpdater.startDownload();
+  });
+  ipcMain.handle('edall-updater:pause', async event => {
+    assertUpdaterFrame(event);
+    if (!desktopUpdater) throw new Error('مدير تحديث Windows غير متاح.');
+    return desktopUpdater.pauseDownload();
+  });
+  ipcMain.handle('edall-updater:resume', async event => {
+    assertUpdaterFrame(event);
+    if (!desktopUpdater) throw new Error('مدير تحديث Windows غير متاح.');
+    return desktopUpdater.resumeDownload();
+  });
+  ipcMain.handle('edall-updater:cancel', async event => {
+    assertUpdaterFrame(event);
+    if (!desktopUpdater) throw new Error('مدير تحديث Windows غير متاح.');
+    return desktopUpdater.cancelDownload();
+  });
+  ipcMain.handle('edall-updater:install', async event => {
+    assertUpdaterFrame(event);
+    if (!desktopUpdater) throw new Error('مدير تحديث Windows غير متاح.');
+    return desktopUpdater.installNow();
+  });
   ipcMain.handle('edall:restart-app', async event => {
     const isDownloadsWindow = downloadsWindowRef && !downloadsWindowRef.isDestroyed() && event.sender === downloadsWindowRef.webContents;
     if (isDownloadsWindow) assertDownloadsFrame(event);
@@ -886,10 +963,24 @@ if (singleInstanceLock) app.whenReady().then(async () => {
   } catch (_) {
     await showOffline();
   }
-  // Run the release check on every packaged Windows launch. A deferred update is offered again next time.
+  // Reattach to any BITS update job saved by the previous app process. BITS itself
+  // continues the transfer after the UI/app exits while the Windows user remains signed in.
   if (process.platform === 'win32' && app.isPackaged) {
-    const desktopUpdater = createDesktopUpdater({ app, dialog: require('electron').dialog, net, getWindow: () => windowRef });
-    desktopUpdater.checkForUpdates().catch(error => console.warn('[ED-ALL Desktop] Update check:', error && error.message));
+    desktopUpdater = createDesktopUpdater({ app, net });
+    desktopUpdater.checkForUpdates()
+      .then(state => {
+        if (['available', 'downloading', 'paused', 'ready', 'failed'].includes(state.status)) {
+          return openUpdaterWindow();
+        }
+        return false;
+      })
+      .catch(async error => {
+        console.warn('[ED-ALL Desktop] Update check:', error && error.message);
+        try {
+          const saved = await desktopUpdater.getState();
+          if (['available', 'downloading', 'paused', 'ready', 'failed'].includes(saved.status)) await openUpdaterWindow();
+        } catch (_) {}
+      });
   }
 }).catch(() => app.quit());
 if (singleInstanceLock) {

@@ -1,0 +1,57 @@
+<!doctype html>
+<html lang="ar" dir="rtl">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:">
+  <title>تحديث ED-ALL</title>
+  <style>
+    :root{color-scheme:dark;font-family:Segoe UI,Tahoma,sans-serif;background:#0b1220;color:#eef4ff}
+    *{box-sizing:border-box}
+    body{margin:0;min-height:100vh;display:grid;place-items:center;padding:28px;background:radial-gradient(ellipse at 50% -15%,#244a79 0,transparent 55%),#0b1220}
+    main{width:min(100%,600px);border:1px solid #293b56;border-radius:24px;background:#111d30;padding:30px;box-shadow:0 24px 80px #0008}
+    .top{display:flex;align-items:center;gap:14px;margin-bottom:26px}
+    .logo{width:52px;height:52px;border-radius:16px;background:#1b3d67;display:grid;place-items:center;font-size:25px;color:#b9d8ff}
+    h1{font-size:24px;margin:0 0 5px}
+    .muted{color:#9eb1cc;font-size:14px}
+    .version{display:inline-block;margin-top:6px;color:#c4ddff;background:#1c3453;padding:5px 10px;border-radius:999px;font-size:13px}
+    .state{font-size:17px;font-weight:700;margin:20px 0 12px}
+    .bar{height:12px;background:#26374f;border-radius:99px;overflow:hidden}
+    .bar span{display:block;width:0;height:100%;border-radius:inherit;background:linear-gradient(90deg,#3287ed,#66c8ff);transition:width .25s}
+    .numbers{display:flex;justify-content:space-between;gap:12px;margin-top:10px;color:#c5d3e6;font-size:13px;direction:ltr}
+    .speed{font-size:14px;color:#b5c7de;margin-top:13px}
+    .error{display:none;margin-top:16px;padding:12px;border:1px solid #8b3e49;background:#421e2b;color:#ffd5da;border-radius:12px;font-size:13px;line-height:1.6}
+    .buttons{display:flex;gap:10px;flex-wrap:wrap;margin-top:25px}
+    button{border:0;border-radius:12px;padding:12px 18px;font-size:14px;font-weight:700;cursor:pointer}
+    button:disabled{opacity:.42;cursor:not-allowed}
+    .primary{background:#2c83e8;color:white;flex:1}
+    .secondary{background:#263a56;color:#e4efff}
+    .danger{background:#422633;color:#ffcdd5}
+    .foot{margin-top:20px;color:#8296b2;font-size:12px;line-height:1.6}
+  </style>
+</head>
+<body>
+  <main>
+    <div class="top">
+      <div class="logo">↻</div>
+      <div>
+        <h1>تحديث ED-ALL</h1>
+        <div class="muted">تنزيل آمن — تثبيت بعد اكتمال التحقق</div>
+        <div id="version" class="version">جارٍ فحص التحديثات…</div>
+      </div>
+    </div>
+    <div id="state" class="state">جارٍ تجهيز حالة التحديث…</div>
+    <div class="bar"><span id="progress"></span></div>
+    <div class="numbers"><span id="size">0 B / —</span><strong id="percent">0%</strong></div>
+    <div id="speed" class="speed">السرعة: —</div>
+    <div id="error" class="error"></div>
+    <div class="buttons">
+      <button id="primary" class="primary">تنزيل التحديث</button>
+      <button id="pause" class="secondary" hidden>إيقاف مؤقت</button>
+      <button id="cancel" class="danger" hidden>إلغاء التنزيل</button>
+    </div>
+    <div class="foot">يمكنك إغلاق هذه النافذة أو التطبيق أثناء التنزيل. سيواصل Windows المهمة، وستظهر حالتها عند فتح ED-ALL مجددًا. لن يتم تثبيت التحديث إلا بعد التحقق من سلامة الملف وضغطك على «تثبيت الآن».</div>
+  </main>
+  <script src="updater-ui.js"></script>
+</body>
+</html>
