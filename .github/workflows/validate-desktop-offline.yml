@@ -27,7 +27,7 @@ jobs:
         run: |
           $ErrorActionPreference = 'Stop'
           foreach ($file in @(
-            'electron\main.cjs','electron\preload.cjs','electron\updater.cjs','electron\updater.test.cjs','electron\offline-library.cjs',
+            'electron\main.cjs','electron\preload.cjs','electron\updater.cjs','electron\updater.test.cjs','electron\updater-preload.cjs','electron\updater-ui.js','electron\offline-library.cjs',
             'electron\offline-vault.cjs','electron\safe-storage-adapter.cjs','electron\offline.js','electron\offline-start.js'
           )) {
             node --check $file
