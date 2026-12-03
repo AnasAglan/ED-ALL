@@ -71,7 +71,7 @@ test('preload exposes bounded download, account-sync and local library operation
 
 test('installer copies all runtime modules and requires explicit release confirmation', () => {
   for (const file of [
-    'main.cjs','preload.cjs','updater.cjs','offline-library.cjs','offline-vault.cjs',
+    'main.cjs','preload.cjs','updater.cjs','updater.test.cjs','updater-preload.cjs','updater-ui.js','updater.html','offline-library.cjs','offline-vault.cjs',
     'safe-storage-adapter.cjs','offline.html','offline.js','offline-start.html','offline-start.js'
   ]) assert.ok(workflow.includes(`'${file}'`), `installer source list is missing ${file}`);
   assert.ok(workflow.includes('confirm_build'));
@@ -95,7 +95,7 @@ test('public Windows release rejects feature-branch or stale installer artifacts
     '.head_sha',
     '.workflow_id',
     'actions/runs/$BUILD_RUN_ID/artifacts',
-    'EdAll-Desktop-Installer-v2.6.4',
+    'EdAll-Desktop-Installer-v2.6.5',
     'expired'
   ]) assert.ok(publishWorkflow.includes(marker), `release gate is missing ${marker}`);
 });
