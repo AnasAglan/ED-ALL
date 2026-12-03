@@ -152,7 +152,7 @@ jobs:
           '@ | Set-Content staging\runtime\resources\app\package.json -Encoding UTF8
           
           # Runtime sources are version-controlled under electron/ and validated by CI.
-          $runtimeSources = @('main.cjs','preload.cjs','updater.cjs','offline-library.cjs','offline-vault.cjs','safe-storage-adapter.cjs','offline.html','offline.js','offline-start.html','offline-start.js')
+          $runtimeSources = @('main.cjs','preload.cjs','updater.cjs','updater-preload.cjs','updater-ui.js','updater.html','offline-library.cjs','offline-vault.cjs','safe-storage-adapter.cjs','offline.html','offline.js','offline-start.html','offline-start.js')
           foreach ($name in $runtimeSources) {
             $sourcePath = Join-Path 'electron' $name
             if (-not (Test-Path $sourcePath)) { throw "Reviewed Electron source is missing: $sourcePath" }
@@ -177,6 +177,10 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw 'preload.cjs failed JavaScript syntax validation.' }
           node --check 'staging\runtime\resources\app\updater.cjs'
           if ($LASTEXITCODE -ne 0) { throw 'updater.cjs failed JavaScript syntax validation.' }
+          node --check 'staging\runtime\resources\app\updater-preload.cjs'
+          if ($LASTEXITCODE -ne 0) { throw 'updater-preload.cjs failed JavaScript syntax validation.' }
+          node --check 'staging\runtime\resources\app\updater-ui.js'
+          if ($LASTEXITCODE -ne 0) { throw 'updater-ui.js failed JavaScript syntax validation.' }
           $package = Get-Content 'staging\runtime\resources\app\package.json' -Raw | ConvertFrom-Json
           if ($package.main -ne 'main.cjs' -or $package.version -ne '2.6.5') { throw 'package.json fields are invalid.' }
           $preloadText = Get-Content 'staging\runtime\resources\app\preload.cjs' -Raw
