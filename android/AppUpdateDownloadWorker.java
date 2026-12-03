@@ -22,7 +22,6 @@ import java.io.File;
 import java.io.FileOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
-import java.nio.file.Files;
 import java.security.MessageDigest;
 import java.util.Locale;
 import java.util.concurrent.TimeUnit;
@@ -139,7 +138,7 @@ public final class AppUpdateDownloadWorker extends Worker {
             ResponseBody body = response.body();
             long contentLength = body.contentLength();
             long totalBytes = UpdateTransferPolicy.parseTotalBytes(
-                response.header("Content-Range"), contentLength, offset);
+                response.header("Content-Range"), contentLength, append ? offset : 0L);
             if (expectedBytes > 0 && totalBytes > 0 && expectedBytes != totalBytes) {
                 response.close();
                 partial.delete();
@@ -158,7 +157,7 @@ public final class AppUpdateDownloadWorker extends Worker {
 
             MessageDigest sha256 = MessageDigest.getInstance("SHA-256");
             if (append && offset > 0) {
-                try (InputStream existing = Files.newInputStream(partial.toPath())) {
+                try (InputStream existing = new java.io.FileInputStream(partial)) {
                     byte[] oldBuffer = new byte[64 * 1024];
                     int read;
                     while ((read = existing.read(oldBuffer)) != -1) sha256.update(oldBuffer, 0, read);
@@ -217,13 +216,9 @@ public final class AppUpdateDownloadWorker extends Worker {
             if (destination.exists() && !destination.delete()) {
                 return Result.failure(errorData("تعذر استبدال ملف التحديث السابق."));
             }
-            try {
-                Files.move(partial.toPath(), destination.toPath(), java.nio.file.StandardCopyOption.REPLACE_EXISTING,
-                    java.nio.file.StandardCopyOption.ATOMIC_MOVE);
-            } catch (Exception atomicUnsupported) {
-                if (!partial.renameTo(destination)) {
-                    return Result.failure(errorData("تعذر حفظ ملف التحديث بعد التحقق منه."));
-                }
+            // Both files live in the same private directory; rename is atomic on the same filesystem.
+            if (!partial.renameTo(destination)) {
+                return Result.failure(errorData("تعذر حفظ ملف التحديث بعد التحقق منه."));
             }
 
             prefs.edit()
