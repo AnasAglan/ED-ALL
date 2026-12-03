@@ -184,7 +184,7 @@ test('refuses an installer with an invalid SHA-256 digest and never runs it', as
   assert.match(failed.error, /SHA-256/);
   assert.equal(fixture.spawnedPath, null);
   assert.equal(fixture.quit, false);
-  await assert.rejects(updater.installNow(), /verified|SHA-256/i);
+  await assert.rejects(updater.installNow(), /التحقق|verified|SHA-256/i);
 });
 
 test('skips Windows updater in unpackaged, non-Windows execution', async () => {
