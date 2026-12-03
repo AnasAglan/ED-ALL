@@ -37,7 +37,7 @@ jobs:
 
     env:
       ANDROID_HOME: /usr/local/lib/android/sdk
-      ANDROID_API_LEVEL: '34'
+      ANDROID_API_LEVEL: '35'
       ANDROID_BUILD_TOOLS: '34.0.0'
 
     steps:
@@ -64,12 +64,12 @@ jobs:
             exit 1
           fi
           yes | "$SDKMANAGER" --licenses >/dev/null || true
-          "$SDKMANAGER" --install "platform-tools" "platforms;android-34" "build-tools;34.0.0"
+          "$SDKMANAGER" --install "platform-tools" "platforms;android-35" "build-tools;34.0.0"
 
-      - name: Set up Gradle 8.6
+      - name: Set up Gradle 8.7
         uses: gradle/actions/setup-gradle@v6
         with:
-          gradle-version: '8.6'
+          gradle-version: '8.7'
 
       - name: Scaffold Android Project
         run: |
@@ -115,7 +115,7 @@ jobs:
           # Pin the Android Gradle Plugin version explicitly.
           cat << 'EOF' > android-project/build.gradle
           plugins {
-              id 'com.android.application' version '8.2.2' apply false
+              id 'com.android.application' version '8.6.1' apply false
           }
 
           tasks.register('clean', Delete) {
@@ -133,7 +133,7 @@ jobs:
 
           android {
               namespace 'app.lovable.edall'
-              compileSdk 34
+              compileSdk 35
 
               defaultConfig {
                   applicationId "app.lovable.edall"
