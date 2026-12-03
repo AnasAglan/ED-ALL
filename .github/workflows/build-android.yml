@@ -8,6 +8,7 @@ on:
     paths:
       - '.github/workflows/build-android.yml'
       - 'android/**'
+      - 'android-test/**'
   push:
     branches:
       - main
@@ -159,6 +160,8 @@ jobs:
           dependencies {
               implementation 'androidx.appcompat:appcompat:1.6.1'
               implementation 'androidx.core:core:1.12.0'
+              implementation 'androidx.work:work-runtime:2.12.0'
+              testImplementation 'junit:junit:4.13.2'
               implementation 'com.squareup.okhttp3:okhttp:4.12.0'
               implementation 'com.github.TeamNewPipe:NewPipeExtractor:v0.27.1'
           }
@@ -195,10 +198,12 @@ jobs:
 
           cat << 'EOF' > android-project/app/src/main/AndroidManifest.xml
           <?xml version="1.0" encoding="utf-8"?>
-          <manifest xmlns:android="http://schemas.android.com/apk/res/android">
+          <manifest xmlns:android="http://schemas.android.com/apk/res/android" xmlns:tools="http://schemas.android.com/tools">
               <uses-permission android:name="android.permission.INTERNET" />
               <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
               <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
+              <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
+              <uses-permission android:name="android.permission.FOREGROUND_SERVICE_DATA_SYNC" />
 
               <application
                   android:hardwareAccelerated="true"
@@ -236,6 +241,10 @@ jobs:
                           android:name="android.support.FILE_PROVIDER_PATHS"
                           android:resource="@xml/update_paths" />
                   </provider>
+                  <service
+                      android:name="androidx.work.impl.foreground.SystemForegroundService"
+                      android:foregroundServiceType="dataSync"
+                      tools:node="merge" />
               </application>
           </manifest>
           EOF
@@ -5120,10 +5129,19 @@ jobs:
           set -euo pipefail
           mkdir -p android-project/app/src/main/java/app/lovable/edall
           mkdir -p android-project/app/src/main/res/xml
+          mkdir -p android-project/app/src/test/java/app/lovable/edall
           cp android/AppUpdateManager.java android-project/app/src/main/java/app/lovable/edall/AppUpdateManager.java
+          cp android/AppUpdateDownloadWorker.java android-project/app/src/main/java/app/lovable/edall/AppUpdateDownloadWorker.java
+          cp android/UpdateTransferPolicy.java android-project/app/src/main/java/app/lovable/edall/UpdateTransferPolicy.java
+          cp android-test/UpdateTransferPolicyTest.java android-project/app/src/test/java/app/lovable/edall/UpdateTransferPolicyTest.java
           cp android/res/xml/update_paths.xml android-project/app/src/main/res/xml/update_paths.xml
       - name: Verify Gradle Version
         run: gradle --version
+
+      - name: Run Android update transfer policy tests
+        run: |
+          cd android-project
+          gradle :app:testReleaseUnitTest --no-daemon --stacktrace
 
       - name: Build Release APK with Gradle
         run: |
