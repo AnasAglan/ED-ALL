@@ -19,10 +19,10 @@ After this workflow change is merged into `main`:
 1. Open **GitHub → Actions → Build EdAll Desktop Installer v2.6.5 → Run workflow**.
 2. Select the `main` branch.
 3. Set **confirm_build** to `true`.
-4. Paste the three Partner Center values into the matching MSIX inputs.
+4. Paste the three identity values into the matching MSIX inputs, and keep `EdAll` as the display name unless you reserved a different app name.
 5. Run the workflow and download the artifact named `EdAll-Store-MSIX-v2.6.5`.
 
-The workflow also accepts the same values from repository Actions variables named `MSIX_PACKAGE_IDENTITY`, `MSIX_PUBLISHER`, and `MSIX_PUBLISHER_DISPLAY_NAME`. Dispatch inputs take precedence over repository variables.
+The workflow also accepts the same identity values from repository Actions variables named `MSIX_PACKAGE_IDENTITY`, `MSIX_PUBLISHER`, and `MSIX_PUBLISHER_DISPLAY_NAME`. The reserved app display name can be supplied as the dispatch input `msix_display_name` or repository variable `MSIX_DISPLAY_NAME`; it defaults to `EdAll`. Dispatch inputs take precedence over repository variables.
 
 No private code-signing certificate is required for a package that will be submitted to Microsoft Store. Microsoft signs the approved Store package during publishing.
 
