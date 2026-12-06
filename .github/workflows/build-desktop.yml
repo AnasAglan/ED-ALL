@@ -8,6 +8,12 @@ on:
       - "assets/edall.ico"
       - ".github/workflows/build-desktop.yml"
       - ".github/workflows/publish-desktop-release.yml"
+  pull_request:
+    branches: [main]
+    paths:
+      - "electron/**"
+      - "assets/edall.ico"
+      - ".github/workflows/build-desktop.yml"
   workflow_dispatch:
     inputs:
       confirm_build:
