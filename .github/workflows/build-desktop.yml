@@ -2,12 +2,18 @@ name: Build EdAll Desktop Installer v2.6.5
 run-name: Build EdAll Desktop Installer v2.6.5
 on:
   push:
-    branches: [main]
+    branches: [main, feature/msix-store-setup]
     paths:
       - "electron/**"
       - "assets/edall.ico"
       - ".github/workflows/build-desktop.yml"
       - ".github/workflows/publish-desktop-release.yml"
+  pull_request:
+    branches: [main]
+    paths:
+      - "electron/**"
+      - "assets/edall.ico"
+      - ".github/workflows/build-desktop.yml"
   workflow_dispatch:
     inputs:
       confirm_build:
@@ -203,22 +209,40 @@ jobs:
       - name: Build Microsoft Store MSIX package (optional)
         shell: pwsh
         env:
-          MSIX_PACKAGE_IDENTITY: ${{ vars.MSIX_PACKAGE_IDENTITY }}
-          MSIX_PUBLISHER: ${{ vars.MSIX_PUBLISHER }}
-          MSIX_PUBLISHER_DISPLAY_NAME: ${{ vars.MSIX_PUBLISHER_DISPLAY_NAME }}
+          MSIX_PACKAGE_IDENTITY: EDALL.EDALL
+          MSIX_PUBLISHER: CN=1EB02DD3-7C56-4C34-914F-D716D8B65504
+          MSIX_PUBLISHER_DISPLAY_NAME: ED ALL
         run: |
           $ErrorActionPreference = 'Stop'
-          if ([string]::IsNullOrWhiteSpace($env:MSIX_PACKAGE_IDENTITY) -or [string]::IsNullOrWhiteSpace($env:MSIX_PUBLISHER) -or [string]::IsNullOrWhiteSpace($env:MSIX_PUBLISHER_DISPLAY_NAME)) {
-            Write-Warning 'Skipping Store MSIX: configure MSIX_PACKAGE_IDENTITY, MSIX_PUBLISHER, and MSIX_PUBLISHER_DISPLAY_NAME from Partner Center first.'
-            exit 0
+          $identityValues = @($env:MSIX_PACKAGE_IDENTITY, $env:MSIX_PUBLISHER, $env:MSIX_PUBLISHER_DISPLAY_NAME)
+          $configuredIdentityCount = @($identityValues | Where-Object { -not [string]::IsNullOrWhiteSpace($_) }).Count
+          if ($configuredIdentityCount -gt 0 -and $configuredIdentityCount -lt 3) {
+            throw 'Configure all three MSIX Partner Center repository variables together, or leave all three empty for a preview-only package.'
           }
-          if ($env:MSIX_PACKAGE_IDENTITY -notmatch '^[A-Za-z0-9.-]{3,50}$') { throw 'MSIX_PACKAGE_IDENTITY contains unsupported characters.' }
-          if ($env:MSIX_PUBLISHER.Length -gt 256 -or $env:MSIX_PUBLISHER_DISPLAY_NAME.Length -gt 100) { throw 'MSIX publisher fields are too long.' }
+          $storeSubmissionReady = ($configuredIdentityCount -eq 3)
+          if ($storeSubmissionReady) {
+            if ($env:MSIX_PACKAGE_IDENTITY -notmatch '^[A-Za-z0-9.-]{3,50}$') { throw 'MSIX_PACKAGE_IDENTITY contains unsupported characters.' }
+            if ($env:MSIX_PUBLISHER.Length -gt 256 -or $env:MSIX_PUBLISHER_DISPLAY_NAME.Length -gt 100) { throw 'MSIX publisher fields are too long.' }
+            $packageIdentity = $env:MSIX_PACKAGE_IDENTITY
+            $publisherName = $env:MSIX_PUBLISHER
+            $publisherDisplayName = $env:MSIX_PUBLISHER_DISPLAY_NAME
+            $msixOutputPath = 'EdAll-Store.msix'
+            Write-Host 'Partner Center identity variables found; building the Store-submission MSIX.'
+          } else {
+            $packageIdentity = 'EdAllPreview'
+            $publisherName = 'CN=EDALL-MSIX-PREVIEW'
+            $publisherDisplayName = 'ED-ALL Preview'
+            $msixOutputPath = 'EdAll-Store-PREVIEW.msix'
+            Write-Warning 'Partner Center identity variables are not configured. Building a preview-only MSIX with placeholder identity; this file CANNOT be submitted to Microsoft Store.'
+          }
 
           $msixRoot = Join-Path $PWD 'staging\msix'
           Remove-Item $msixRoot -Recurse -Force -ErrorAction SilentlyContinue
           New-Item -ItemType Directory -Force -Path $msixRoot | Out-Null
           Copy-Item 'staging\runtime\*' $msixRoot -Recurse -Force
+          $storeAppRoot = Join-Path $msixRoot 'resources\app'
+          if (-not (Test-Path (Join-Path $storeAppRoot 'main.cjs'))) { throw 'The Store package is missing the Electron application entry point.' }
+          [System.IO.File]::WriteAllText((Join-Path $storeAppRoot 'microsoft-store-package.json'), '{"distribution":"microsoft-store"}', [System.Text.UTF8Encoding]::new($false))
           $assets = Join-Path $msixRoot 'Assets'
           New-Item -ItemType Directory -Force -Path $assets | Out-Null
 
@@ -238,15 +262,15 @@ jobs:
             }
           } finally { $iconImage.Dispose() }
 
-          $identity = [System.Security.SecurityElement]::Escape($env:MSIX_PACKAGE_IDENTITY)
-          $publisher = [System.Security.SecurityElement]::Escape($env:MSIX_PUBLISHER)
-          $publisherDisplay = [System.Security.SecurityElement]::Escape($env:MSIX_PUBLISHER_DISPLAY_NAME)
+          $identity = [System.Security.SecurityElement]::Escape($packageIdentity)
+          $publisher = [System.Security.SecurityElement]::Escape($publisherName)
+          $publisherDisplay = [System.Security.SecurityElement]::Escape($publisherDisplayName)
           $manifest = @"
           <?xml version="1.0" encoding="utf-8"?>
-          <Package xmlns="http://schemas.microsoft.com/appx/manifest/foundation/windows10" xmlns:uap="http://schemas.microsoft.com/appx/manifest/uap/windows10" xmlns:desktop="http://schemas.microsoft.com/appx/manifest/desktop/windows10" xmlns:rescap="http://schemas.microsoft.com/appx/manifest/foundation/windows10/restrictedcapabilities" IgnorableNamespaces="uap desktop rescap">
+          <Package xmlns="http://schemas.microsoft.com/appx/manifest/foundation/windows10" xmlns:uap="http://schemas.microsoft.com/appx/manifest/uap/windows10" xmlns:uap10="http://schemas.microsoft.com/appx/manifest/uap/windows10/10" xmlns:rescap="http://schemas.microsoft.com/appx/manifest/foundation/windows10/restrictedcapabilities" IgnorableNamespaces="uap uap10 rescap">
             <Identity Name="$identity" Publisher="$publisher" Version="2.6.5.0" ProcessorArchitecture="x64" />
             <Properties>
-              <DisplayName>EdAll</DisplayName>
+              <DisplayName>ED ALL</DisplayName>
               <PublisherDisplayName>$publisherDisplay</PublisherDisplayName>
               <Logo>Assets\StoreLogo.png</Logo>
             </Properties>
@@ -255,11 +279,11 @@ jobs:
             </Dependencies>
             <Resources><Resource Language="en-us" /></Resources>
             <Applications>
-              <Application Id="EdAll" Executable="EdAll.exe" EntryPoint="Windows.FullTrustApplication">
-                <uap:VisualElements DisplayName="EdAll" Description="EdAll Education Desktop" BackgroundColor="transparent" Square150x150Logo="Assets\Square150x150Logo.png" Square44x44Logo="Assets\Square44x44Logo.png" />
+              <Application Id="EdAll" Executable="EdAll.exe" uap10:RuntimeBehavior="packagedClassicApp" uap10:TrustLevel="mediumIL">
+                <uap:VisualElements DisplayName="ED ALL" Description="ED ALL Education Desktop" BackgroundColor="transparent" Square150x150Logo="Assets\Square150x150Logo.png" Square44x44Logo="Assets\Square44x44Logo.png" />
                 <Extensions>
                   <uap:Extension Category="windows.protocol">
-                    <uap:Protocol Name="edall"><uap:DisplayName>EdAll</uap:DisplayName></uap:Protocol>
+                    <uap:Protocol Name="edall"><uap:DisplayName>ED ALL</uap:DisplayName></uap:Protocol>
                   </uap:Extension>
                 </Extensions>
               </Application>
@@ -271,10 +295,47 @@ jobs:
 
           $makeAppx = Get-ChildItem -Path "${env:ProgramFiles(x86)}\Windows Kits\10\bin\*\x64\makeappx.exe" -ErrorAction SilentlyContinue | Sort-Object FullName -Descending | Select-Object -First 1
           if (-not $makeAppx) { throw 'makeappx.exe was not found in the Windows SDK.' }
-          & $makeAppx.FullName pack /d $msixRoot /p 'EdAll-Store.msix' /o
+          & $makeAppx.FullName pack /d $msixRoot /p $msixOutputPath /o
           if ($LASTEXITCODE -ne 0) { throw 'MSIX packaging failed.' }
-          if ((Get-Item 'EdAll-Store.msix').Length -lt 20000000) { throw 'Store MSIX package is unexpectedly small.' }
-          Write-Host 'Store MSIX package created. Submit it through Partner Center for Microsoft signing after certification.'
+          if ((Get-Item $msixOutputPath).Length -lt 20000000) { throw 'MSIX package is unexpectedly small.' }
+
+          # Unpack the archive again to catch corrupt packages and confirm the Store marker survived.
+          $validationRoot = Join-Path $PWD 'staging\msix-validation'
+          Remove-Item $validationRoot -Recurse -Force -ErrorAction SilentlyContinue
+          & $makeAppx.FullName unpack /p $msixOutputPath /d $validationRoot
+          if ($LASTEXITCODE -ne 0) { throw 'The generated MSIX could not be unpacked for validation.' }
+          if (-not (Test-Path (Join-Path $validationRoot 'AppxManifest.xml'))) { throw 'The generated MSIX is missing AppxManifest.xml.' }
+          if (-not (Test-Path (Join-Path $validationRoot 'resources\app\microsoft-store-package.json'))) { throw 'The generated MSIX is missing its Store distribution marker.' }
+          if (-not (Test-Path (Join-Path $validationRoot 'EdAll.exe'))) { throw 'The generated MSIX is missing EdAll.exe.' }
+          if ($storeSubmissionReady) {
+            [System.IO.File]::WriteAllText('EdAll-Store-IDENTITY-READY.txt', 'Partner Center identity values were supplied to this build. The package is unsigned for Store submission; Microsoft signs accepted Store packages.', [System.Text.UTF8Encoding]::new($false))
+            Write-Host 'Store MSIX package created and unpack-validated. Microsoft applies the Store signature after submission and certification.'
+          } else {
+            [System.IO.File]::WriteAllText('EdAll-Store-PREVIEW-ONLY.txt', 'PREVIEW ONLY: placeholder Package Identity and Publisher are not linked to the Partner Center app. Do not upload this package to Microsoft Store. Configure MSIX_PACKAGE_IDENTITY, MSIX_PUBLISHER, and MSIX_PUBLISHER_DISPLAY_NAME, then rebuild.', [System.Text.UTF8Encoding]::new($false))
+            Write-Host 'Preview MSIX package created and unpack-validated. It is NOT eligible for Microsoft Store submission.'
+          }
+
+      - name: Upload Microsoft Store MSIX artifact (Partner Center identity configured)
+        if: ${{ hashFiles('EdAll-Store.msix') != '' }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: EdAll-Store-MSIX-v2.6.5
+          path: |
+            EdAll-Store.msix
+            EdAll-Store-IDENTITY-READY.txt
+          if-no-files-found: error
+          retention-days: 30
+
+      - name: Upload preview-only MSIX artifact (placeholder identity)
+        if: ${{ hashFiles('EdAll-Store-PREVIEW.msix') != '' }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: EdAll-Store-MSIX-PREVIEW-v2.6.5
+          path: |
+            EdAll-Store-PREVIEW.msix
+            EdAll-Store-PREVIEW-ONLY.txt
+          if-no-files-found: error
+          retention-days: 30
 
       - name: Compile NSIS Installer
         shell: pwsh
@@ -357,14 +418,5 @@ jobs:
         with:
           name: EdAll-Desktop-Installer-v2.6.5
           path: EdAll-Setup.exe
-          if-no-files-found: error
-          retention-days: 30
-
-      - name: Upload Microsoft Store MSIX artifact (if configured)
-        if: ${{ hashFiles('EdAll-Store.msix') != '' }}
-        uses: actions/upload-artifact@v4
-        with:
-          name: EdAll-Store-MSIX-v2.6.5
-          path: EdAll-Store.msix
           if-no-files-found: error
           retention-days: 30

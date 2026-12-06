@@ -1,6 +1,7 @@
 const { app, BrowserWindow, ipcMain, Menu, protocol, net, shell, safeStorage } = require('electron');
 const { execFile } = require('node:child_process');
 const fs = require('node:fs/promises');
+const fsSync = require('node:fs');
 const path = require('node:path');
 const crypto = require('node:crypto');
 const { Readable } = require('node:stream');
@@ -8,6 +9,8 @@ const { fileURLToPath } = require('node:url');
 const { OfflineLibrary } = require('./offline-library.cjs');
 const { assertSafeStorageAvailable } = require('./safe-storage-adapter.cjs');
 const { createDesktopUpdater } = require('./updater.cjs');
+// Store builds are updated by Microsoft Store, never by the direct-download EXE updater.
+const isMicrosoftStorePackage = fsSync.existsSync(path.join(__dirname, 'microsoft-store-package.json'));
 const ORIGIN = 'https://edall.lovable.app';
 const HOME = ORIGIN + '/ed_master.html';
 const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
@@ -965,7 +968,7 @@ if (singleInstanceLock) app.whenReady().then(async () => {
   }
   // Reattach to any BITS update job saved by the previous app process. BITS itself
   // continues the transfer after the UI/app exits while the Windows user remains signed in.
-  if (process.platform === 'win32' && app.isPackaged) {
+  if (process.platform === 'win32' && app.isPackaged && !isMicrosoftStorePackage) {
     desktopUpdater = createDesktopUpdater({ app, net });
     desktopUpdater.checkForUpdates()
       .then(state => {
