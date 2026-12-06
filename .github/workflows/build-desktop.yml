@@ -37,6 +37,11 @@ on:
         required: false
         type: string
         default: ""
+      msix_display_name:
+        description: "The app name reserved in Partner Center; defaults to EdAll."
+        required: false
+        type: string
+        default: "EdAll"
   workflow_call:
     inputs:
       confirm_build:
@@ -50,6 +55,9 @@ on:
         required: false
         type: string
       msix_publisher_display_name:
+        required: false
+        type: string
+      msix_display_name:
         required: false
         type: string
     secrets:
@@ -242,14 +250,171 @@ jobs:
           MSIX_PACKAGE_IDENTITY: ${{ inputs.msix_package_identity || vars.MSIX_PACKAGE_IDENTITY }}
           MSIX_PUBLISHER: ${{ inputs.msix_publisher || vars.MSIX_PUBLISHER }}
           MSIX_PUBLISHER_DISPLAY_NAME: ${{ inputs.msix_publisher_display_name || vars.MSIX_PUBLISHER_DISPLAY_NAME }}
+          MSIX_DISPLAY_NAME: ${{ inputs.msix_display_name || vars.MSIX_DISPLAY_NAME || 'EdAll' }}
         run: |
           $ErrorActionPreference = 'Stop'
-          if ([string]::IsNullOrWhiteSpace($env:MSIX_PACKAGE_IDENTITY) -or [string]::IsNullOrWhiteSpace($env:MSIX_PUBLISHER) -or [string]::IsNullOrWhiteSpace($env:MSIX_PUBLISHER_DISPLAY_NAME)) {
+          if ([string]::IsNullOrWhiteSpace($env:MSIX_PACKAGE_IDENTITY) -or [string]::IsNullOrWhiteSpace($env:MSIX_PUBLISHER) -or [string]::IsNullOrWhiteSpace($env:MSIX_PUBLISHER_DISPLAY_NAME) -or [string]::IsNullOrWhiteSpace($env:MSIX_DISPLAY_NAME)) {
             Write-Warning 'Skipping Store MSIX: configure MSIX_PACKAGE_IDENTITY, MSIX_PUBLISHER, and MSIX_PUBLISHER_DISPLAY_NAME from Partner Center first.'
             exit 0
           }
-          if ($env:MSIX_PACKAGE_IDENTITY -notmatch '^[A-Za-z0-9.-]{3,50}$') { throw 'MSIX_PACKAGE_IDENTITY contains unsupported characters.' }
-          if ($env:MSIX_PUBLISHER.Length -gt 256 -or $env:MSIX_PUBLISHER_DISPLAY_NAME.Length -gt 100) { throw 'MSIX publisher fields are too long.' }
+          if ($env:MSIX_PACKAGE_IDENTITY -notmatch '^[A-Za-z0-9.-]{3,50}
+
+          $msixRoot = Join-Path $PWD 'staging\msix'
+          Remove-Item $msixRoot -Recurse -Force -ErrorAction SilentlyContinue
+          New-Item -ItemType Directory -Force -Path $msixRoot | Out-Null
+          Copy-Item 'staging\runtime\*' $msixRoot -Recurse -Force
+          $assets = Join-Path $msixRoot 'Assets'
+          New-Item -ItemType Directory -Force -Path $assets | Out-Null
+
+          Add-Type -AssemblyName System.Drawing
+          $iconImage = [System.Drawing.Image]::FromFile((Resolve-Path 'staging\icon.ico'))
+          try {
+            foreach ($entry in @(@{ Size = 50; Name = 'StoreLogo.png' }, @{ Size = 150; Name = 'Square150x150Logo.png' }, @{ Size = 44; Name = 'Square44x44Logo.png' })) {
+              $bitmap = [System.Drawing.Bitmap]::new($entry.Size, $entry.Size)
+              $graphics = [System.Drawing.Graphics]::FromImage($bitmap)
+              try {
+                $graphics.Clear([System.Drawing.Color]::Transparent)
+                $graphics.InterpolationMode = [System.Drawing.Drawing2D.InterpolationMode]::HighQualityBicubic
+                $graphics.SmoothingMode = [System.Drawing.Drawing2D.SmoothingMode]::HighQuality
+                $graphics.DrawImage($iconImage, 0, 0, $entry.Size, $entry.Size)
+                $bitmap.Save((Join-Path $assets $entry.Name), [System.Drawing.Imaging.ImageFormat]::Png)
+              } finally { $graphics.Dispose(); $bitmap.Dispose() }
+            }
+          } finally { $iconImage.Dispose() }
+
+          $identity = [System.Security.SecurityElement]::Escape($env:MSIX_PACKAGE_IDENTITY)
+          $publisher = [System.Security.SecurityElement]::Escape($env:MSIX_PUBLISHER)
+          $publisherDisplay = [System.Security.SecurityElement]::Escape($env:MSIX_PUBLISHER_DISPLAY_NAME)
+          $displayName = [System.Security.SecurityElement]::Escape($env:MSIX_DISPLAY_NAME)
+          $manifest = @"
+          <?xml version="1.0" encoding="utf-8"?>
+          <Package xmlns="http://schemas.microsoft.com/appx/manifest/foundation/windows10" xmlns:uap="http://schemas.microsoft.com/appx/manifest/uap/windows10" xmlns:desktop="http://schemas.microsoft.com/appx/manifest/desktop/windows10" xmlns:rescap="http://schemas.microsoft.com/appx/manifest/foundation/windows10/restrictedcapabilities" IgnorableNamespaces="uap desktop rescap">
+            <Identity Name="$identity" Publisher="$publisher" Version="2.6.5.0" ProcessorArchitecture="x64" />
+            <Properties>
+              <DisplayName>$displayName</DisplayName>
+              <PublisherDisplayName>$publisherDisplay</PublisherDisplayName>
+              <Logo>Assets\StoreLogo.png</Logo>
+            </Properties>
+            <Dependencies>
+              <TargetDeviceFamily Name="Windows.Desktop" MinVersion="10.0.19041.0" MaxVersionTested="10.0.26100.0" />
+            </Dependencies>
+            <Resources><Resource Language="en-us" /></Resources>
+            <Applications>
+              <Application Id="EdAll" Executable="EdAll.exe" EntryPoint="Windows.FullTrustApplication">
+                <uap:VisualElements DisplayName="$displayName" Description="EdAll Education Desktop" BackgroundColor="transparent" Square150x150Logo="Assets\Square150x150Logo.png" Square44x44Logo="Assets\Square44x44Logo.png" />
+                <Extensions>
+                  <uap:Extension Category="windows.protocol">
+                    <uap:Protocol Name="edall"><uap:DisplayName>EdAll</uap:DisplayName></uap:Protocol>
+                  </uap:Extension>
+                </Extensions>
+              </Application>
+            </Applications>
+            <Capabilities><rescap:Capability Name="runFullTrust" /></Capabilities>
+          </Package>
+          "@
+          [System.IO.File]::WriteAllText((Join-Path $msixRoot 'AppxManifest.xml'), $manifest, [System.Text.UTF8Encoding]::new($false))
+
+          $makeAppx = Get-ChildItem -Path "${env:ProgramFiles(x86)}\Windows Kits\10\bin\*\x64\makeappx.exe" -ErrorAction SilentlyContinue | Sort-Object FullName -Descending | Select-Object -First 1
+          if (-not $makeAppx) { throw 'makeappx.exe was not found in the Windows SDK.' }
+          & $makeAppx.FullName pack /d $msixRoot /p 'EdAll-Store.msix' /o
+          if ($LASTEXITCODE -ne 0) { throw 'MSIX packaging failed.' }
+          if ((Get-Item 'EdAll-Store.msix').Length -lt 20000000) { throw 'Store MSIX package is unexpectedly small.' }
+          Write-Host 'Store MSIX package created. Submit it through Partner Center for Microsoft signing after certification.'
+
+      - name: Compile NSIS Installer
+        shell: pwsh
+        run: |
+          choco install nsis -y --no-progress
+          @'
+          Unicode true
+          Name "EdAll"
+          OutFile "EdAll-Setup.exe"
+          InstallDir "$LOCALAPPDATA\Programs\EdAll"
+          RequestExecutionLevel user
+          SetCompressor /SOLID lzma
+          Icon "staging\icon.ico"
+          UninstallIcon "staging\icon.ico"
+          !include "MUI2.nsh"
+          !insertmacro MUI_PAGE_WELCOME
+          !insertmacro MUI_PAGE_DIRECTORY
+          !insertmacro MUI_PAGE_INSTFILES
+          !define MUI_FINISHPAGE_RUN "$INSTDIR\EdAll.exe"
+          !insertmacro MUI_PAGE_FINISH
+          !insertmacro MUI_UNPAGE_CONFIRM
+          !insertmacro MUI_UNPAGE_INSTFILES
+          !insertmacro MUI_LANGUAGE "English"
+          Section "EdAll"
+            SetOutPath "$INSTDIR"
+            File /r "staging\runtime\*"
+            WriteUninstaller "$INSTDIR\Uninstall.exe"
+            CreateShortcut "$DESKTOP\EdAll.lnk" "$INSTDIR\EdAll.exe" "" "$INSTDIR\resources\app\icon.ico"
+            CreateDirectory "$SMPROGRAMS\EdAll"
+            CreateShortcut "$SMPROGRAMS\EdAll\EdAll.lnk" "$INSTDIR\EdAll.exe" "" "$INSTDIR\resources\app\icon.ico"
+            WriteRegStr HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\EdAll" "DisplayName" "EdAll"
+            WriteRegStr HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\EdAll" "UninstallString" '"$INSTDIR\Uninstall.exe"'
+          SectionEnd
+          Section "Uninstall"
+            Delete "$DESKTOP\EdAll.lnk"
+            RMDir /r "$SMPROGRAMS\EdAll"
+            DeleteRegKey HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\EdAll"
+            RMDir /r "$INSTDIR"
+          SectionEnd
+          '@ | Set-Content staging_installer.nsi -Encoding utf8NoBOM
+          & "C:\Program Files (x86)\NSIS\makensis.exe" staging_installer.nsi
+          if ($LASTEXITCODE -ne 0) { throw "NSIS compilation failed with exit code $LASTEXITCODE." }
+
+      - name: Validate Installer Output
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          if (-not (Test-Path 'EdAll-Setup.exe')) { throw 'EdAll-Setup.exe was not created by NSIS.' }
+          $installer = Get-Item 'EdAll-Setup.exe'
+          if ($installer.Length -lt 20000000) { throw "Installer is unexpectedly small ($($installer.Length) bytes)." }
+          Write-Host "Created $($installer.Name) ($($installer.Length) bytes)."
+
+      - name: Sign Installer (optional)
+        shell: pwsh
+        env:
+          WINDOWS_CERTIFICATE_BASE64: ${{ secrets.WINDOWS_CERTIFICATE_BASE64 }}
+          WINDOWS_CERTIFICATE_PASSWORD: ${{ secrets.WINDOWS_CERTIFICATE_PASSWORD }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $hasCert = -not [string]::IsNullOrWhiteSpace($env:WINDOWS_CERTIFICATE_BASE64)
+          $hasPass = -not [string]::IsNullOrWhiteSpace($env:WINDOWS_CERTIFICATE_PASSWORD)
+          if ($hasCert -xor $hasPass) { throw 'Set both WINDOWS_CERTIFICATE_BASE64 and WINDOWS_CERTIFICATE_PASSWORD, or leave both empty.' }
+          if (-not ($hasCert -and $hasPass)) {
+            Write-Warning 'Installer remains unsigned because no trusted certificate was configured.'
+            exit 0
+          }
+          $pfxPath = Join-Path $env:RUNNER_TEMP 'edall-signing.pfx'
+          [System.IO.File]::WriteAllBytes($pfxPath, [Convert]::FromBase64String($env:WINDOWS_CERTIFICATE_BASE64))
+          $signTool = Get-ChildItem -Path "${env:ProgramFiles(x86)}\Windows Kits\10\bin\*\x64\signtool.exe" -ErrorAction SilentlyContinue | Sort-Object FullName -Descending | Select-Object -First 1
+          if (-not $signTool) { throw 'Windows SDK SignTool was not found on the runner.' }
+          & $signTool.FullName sign /f $pfxPath /p $env:WINDOWS_CERTIFICATE_PASSWORD /fd SHA256 /tr https://timestamp.digicert.com /td SHA256 'EdAll-Setup.exe'
+          if ($LASTEXITCODE -ne 0) { throw 'Authenticode signing of EdAll-Setup.exe failed.' }
+          & $signTool.FullName verify /pa /v 'EdAll-Setup.exe'
+          if ($LASTEXITCODE -ne 0) { throw 'Authenticode verification of EdAll-Setup.exe failed.' }
+          Remove-Item $pfxPath -Force -ErrorAction SilentlyContinue
+
+      # Always make the setup file downloadable even if GitHub Release permissions are blocked.
+      - name: Upload Installer Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: EdAll-Desktop-Installer-v2.6.5
+          path: EdAll-Setup.exe
+          if-no-files-found: error
+          retention-days: 30
+
+      - name: Upload Microsoft Store MSIX artifact (if configured)
+        if: ${{ hashFiles('EdAll-Store.msix') != '' }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: EdAll-Store-MSIX-v2.6.5
+          path: EdAll-Store.msix
+          if-no-files-found: error
+          retention-days: 30
+) { throw 'MSIX_PACKAGE_IDENTITY contains unsupported characters.' }
+          if ($env:MSIX_PUBLISHER.Length -gt 256 -or $env:MSIX_PUBLISHER_DISPLAY_NAME.Length -gt 100 -or $env:MSIX_DISPLAY_NAME.Length -gt 256) { throw 'MSIX publisher/display-name fields are too long.' }
 
           $msixRoot = Join-Path $PWD 'staging\msix'
           Remove-Item $msixRoot -Recurse -Force -ErrorAction SilentlyContinue
