@@ -209,7 +209,7 @@ jobs:
       - name: Build Microsoft Store MSIX package (optional)
         shell: pwsh
         env:
-          MSIX_PACKAGE_IDENTITY: EDALLEDALL
+          MSIX_PACKAGE_IDENTITY: EDALL.EDALL
           MSIX_PUBLISHER: CN=1EB02DD3-7C56-4C34-914F-D716D8B65504
           MSIX_PUBLISHER_DISPLAY_NAME: ED ALL
         run: |
@@ -270,7 +270,7 @@ jobs:
           <Package xmlns="http://schemas.microsoft.com/appx/manifest/foundation/windows10" xmlns:uap="http://schemas.microsoft.com/appx/manifest/uap/windows10" xmlns:uap10="http://schemas.microsoft.com/appx/manifest/uap/windows10/10" xmlns:rescap="http://schemas.microsoft.com/appx/manifest/foundation/windows10/restrictedcapabilities" IgnorableNamespaces="uap uap10 rescap">
             <Identity Name="$identity" Publisher="$publisher" Version="2.6.5.0" ProcessorArchitecture="x64" />
             <Properties>
-              <DisplayName>EdAll</DisplayName>
+              <DisplayName>ED ALL</DisplayName>
               <PublisherDisplayName>$publisherDisplay</PublisherDisplayName>
               <Logo>Assets\StoreLogo.png</Logo>
             </Properties>
@@ -280,10 +280,10 @@ jobs:
             <Resources><Resource Language="en-us" /></Resources>
             <Applications>
               <Application Id="EdAll" Executable="EdAll.exe" uap10:RuntimeBehavior="packagedClassicApp" uap10:TrustLevel="mediumIL">
-                <uap:VisualElements DisplayName="EdAll" Description="EdAll Education Desktop" BackgroundColor="transparent" Square150x150Logo="Assets\Square150x150Logo.png" Square44x44Logo="Assets\Square44x44Logo.png" />
+                <uap:VisualElements DisplayName="ED ALL" Description="ED ALL Education Desktop" BackgroundColor="transparent" Square150x150Logo="Assets\Square150x150Logo.png" Square44x44Logo="Assets\Square44x44Logo.png" />
                 <Extensions>
                   <uap:Extension Category="windows.protocol">
-                    <uap:Protocol Name="edall"><uap:DisplayName>EdAll</uap:DisplayName></uap:Protocol>
+                    <uap:Protocol Name="edall"><uap:DisplayName>ED ALL</uap:DisplayName></uap:Protocol>
                   </uap:Extension>
                 </Extensions>
               </Application>
