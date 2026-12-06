@@ -965,7 +965,7 @@ if (singleInstanceLock) app.whenReady().then(async () => {
   }
   // Reattach to any BITS update job saved by the previous app process. BITS itself
   // continues the transfer after the UI/app exits while the Windows user remains signed in.
-  if (process.platform === 'win32' && app.isPackaged) {
+  if (process.platform === 'win32' && app.isPackaged && process.windowsStore !== true) {
     desktopUpdater = createDesktopUpdater({ app, net });
     desktopUpdater.checkForUpdates()
       .then(state => {
