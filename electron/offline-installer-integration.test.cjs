@@ -71,7 +71,7 @@ test('preload exposes bounded download, account-sync and local library operation
 
 test('installer copies all runtime modules and requires explicit release confirmation', () => {
   for (const file of [
-    'main.cjs','preload.cjs','updater.cjs','offline-library.cjs','offline-vault.cjs',
+    'main.cjs','preload.cjs','updater.cjs','updater-preload.cjs','updater-ui.js','updater.html','offline-library.cjs','offline-vault.cjs',
     'safe-storage-adapter.cjs','offline.html','offline.js','offline-start.html','offline-start.js'
   ]) assert.ok(workflow.includes(`'${file}'`), `installer source list is missing ${file}`);
   assert.ok(workflow.includes('confirm_build'));
@@ -95,23 +95,27 @@ test('public Windows release rejects feature-branch or stale installer artifacts
     '.head_sha',
     '.workflow_id',
     'actions/runs/$BUILD_RUN_ID/artifacts',
-    'EdAll-Desktop-Installer-v2.6.4',
+    'EdAll-Desktop-Installer-v2.6.5',
     'expired'
   ]) assert.ok(publishWorkflow.includes(marker), `release gate is missing ${marker}`);
 });
 
 
-test('packaged Windows app checks stable GitHub releases on every launch and validates downloaded installer digests', () => {
+test('packaged Windows app checks stable GitHub releases on every launch and preserves verifiable update state', () => {
   const updater = read('updater.cjs');
   assert.ok(main.includes("require('./updater.cjs')"));
   assert.ok(main.includes('desktopUpdater.checkForUpdates()'));
   assert.ok(updater.includes('/releases/tags/Education'));
   assert.ok(updater.includes('asset.digest'));
-  assert.ok(updater.includes('SHA-256 verification'));
-  assert.ok(updater.includes('buttons: [\'تنزيل وتثبيت الآن\', \'لاحقًا\']'));
+  assert.ok(updater.includes('SHA-256'));
+  assert.ok(updater.includes('createPowerShellBitsRunner'));
+  assert.ok(updater.includes('BitsTransfer'));
+  for (const method of ['getState', 'startDownload', 'pauseDownload', 'resumeDownload', 'cancelDownload', 'installNow']) {
+    assert.ok(updater.includes(method));
+  }
+  assert.ok(updater.includes('writeSavedState'));
   assert.ok(updater.includes('app.quit()'));
 });
-
 test('Windows installer uses the version-controlled icon rather than fetching it through production Cloudflare', () => {
   assert.ok(workflow.includes("Copy-Item 'assets\\edall.ico' 'staging\\icon.ico'"));
   assert.equal(workflow.includes('edall.lovable.app/__l5e/assets-v1/'), false);

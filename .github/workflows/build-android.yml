@@ -8,6 +8,7 @@ on:
     paths:
       - '.github/workflows/build-android.yml'
       - 'android/**'
+      - 'android-test/**'
   push:
     branches:
       - main
@@ -15,6 +16,7 @@ on:
     paths:
       - '.github/workflows/build-android.yml'
       - 'android/**'
+      - 'android-test/**'
 
 permissions:
   contents: write
@@ -34,7 +36,7 @@ jobs:
 
     env:
       ANDROID_HOME: /usr/local/lib/android/sdk
-      ANDROID_API_LEVEL: '34'
+      ANDROID_API_LEVEL: '35'
       ANDROID_BUILD_TOOLS: '34.0.0'
 
     steps:
@@ -61,12 +63,12 @@ jobs:
             exit 1
           fi
           yes | "$SDKMANAGER" --licenses >/dev/null || true
-          "$SDKMANAGER" --install "platform-tools" "platforms;android-34" "build-tools;34.0.0"
+          "$SDKMANAGER" --install "platform-tools" "platforms;android-35" "build-tools;34.0.0"
 
-      - name: Set up Gradle 8.6
+      - name: Set up Gradle 8.7
         uses: gradle/actions/setup-gradle@v6
         with:
-          gradle-version: '8.6'
+          gradle-version: '8.7'
 
       - name: Scaffold Android Project
         run: |
@@ -112,7 +114,7 @@ jobs:
           # Pin the Android Gradle Plugin version explicitly.
           cat << 'EOF' > android-project/build.gradle
           plugins {
-              id 'com.android.application' version '8.2.2' apply false
+              id 'com.android.application' version '8.6.1' apply false
           }
 
           tasks.register('clean', Delete) {
@@ -130,7 +132,7 @@ jobs:
 
           android {
               namespace 'app.lovable.edall'
-              compileSdk 34
+              compileSdk 35
 
               defaultConfig {
                   applicationId "app.lovable.edall"
@@ -159,6 +161,8 @@ jobs:
           dependencies {
               implementation 'androidx.appcompat:appcompat:1.6.1'
               implementation 'androidx.core:core:1.12.0'
+              implementation 'androidx.work:work-runtime:2.12.0'
+              testImplementation 'junit:junit:4.13.2'
               implementation 'com.squareup.okhttp3:okhttp:4.12.0'
               implementation 'com.github.TeamNewPipe:NewPipeExtractor:v0.27.1'
           }
@@ -195,10 +199,12 @@ jobs:
 
           cat << 'EOF' > android-project/app/src/main/AndroidManifest.xml
           <?xml version="1.0" encoding="utf-8"?>
-          <manifest xmlns:android="http://schemas.android.com/apk/res/android">
+          <manifest xmlns:android="http://schemas.android.com/apk/res/android" xmlns:tools="http://schemas.android.com/tools">
               <uses-permission android:name="android.permission.INTERNET" />
               <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
               <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
+              <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
+              <uses-permission android:name="android.permission.FOREGROUND_SERVICE_DATA_SYNC" />
 
               <application
                   android:hardwareAccelerated="true"
@@ -236,6 +242,10 @@ jobs:
                           android:name="android.support.FILE_PROVIDER_PATHS"
                           android:resource="@xml/update_paths" />
                   </provider>
+                  <service
+                      android:name="androidx.work.impl.foreground.SystemForegroundService"
+                      android:foregroundServiceType="dataSync"
+                      tools:node="merge" />
               </application>
           </manifest>
           EOF
@@ -5120,10 +5130,19 @@ jobs:
           set -euo pipefail
           mkdir -p android-project/app/src/main/java/app/lovable/edall
           mkdir -p android-project/app/src/main/res/xml
+          mkdir -p android-project/app/src/test/java/app/lovable/edall
           cp android/AppUpdateManager.java android-project/app/src/main/java/app/lovable/edall/AppUpdateManager.java
+          cp android/AppUpdateDownloadWorker.java android-project/app/src/main/java/app/lovable/edall/AppUpdateDownloadWorker.java
+          cp android/UpdateTransferPolicy.java android-project/app/src/main/java/app/lovable/edall/UpdateTransferPolicy.java
+          cp android-test/UpdateTransferPolicyTest.java android-project/app/src/test/java/app/lovable/edall/UpdateTransferPolicyTest.java
           cp android/res/xml/update_paths.xml android-project/app/src/main/res/xml/update_paths.xml
       - name: Verify Gradle Version
         run: gradle --version
+
+      - name: Run Android update transfer policy tests
+        run: |
+          cd android-project
+          gradle :app:testReleaseUnitTest --no-daemon --stacktrace
 
       - name: Build Release APK with Gradle
         run: |

@@ -3,13 +3,13 @@ name: Publish EdAll Windows installer to GitHub Release
 on:
   workflow_run:
     workflows:
-      - Build EdAll Desktop Installer v2.6.4
+      - Build EdAll Desktop Installer v2.6.5
     types: [completed]
     branches: [main]
   workflow_dispatch:
     inputs:
       build_run_id:
-        description: "Successful Actions run ID that contains the EdAll-Desktop-Installer-v2.6.4 artifact."
+        description: "Successful Actions run ID that contains the EdAll-Desktop-Installer-v2.6.5 artifact."
         required: true
         type: string
       confirm_public_release:
@@ -59,14 +59,14 @@ jobs:
           [[ "$build_event" == "push" || "$build_event" == "workflow_dispatch" ]] || { echo "::error::Only a main-branch push or explicitly dispatched main build can be released."; exit 1; }
 
           artifacts_json="$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$BUILD_RUN_ID/artifacts")"
-          artifact_count="$(jq '[.artifacts[] | select(.name == "EdAll-Desktop-Installer-v2.6.4" and .expired == false)] | length' <<< "$artifacts_json")"
+          artifact_count="$(jq '[.artifacts[] | select(.name == "EdAll-Desktop-Installer-v2.6.5" and .expired == false)] | length' <<< "$artifacts_json")"
           test "$artifact_count" = "1" || { echo "::error::The selected run does not contain one unexpired EdAll installer artifact."; exit 1; }
           echo "Verified successful installer build from current main commit $current_main_sha."
 
       - name: Download the selected Windows installer artifact
         uses: actions/download-artifact@v4
         with:
-          name: EdAll-Desktop-Installer-v2.6.4
+          name: EdAll-Desktop-Installer-v2.6.5
           run-id: ${{ github.event_name == 'workflow_run' && github.event.workflow_run.id || inputs.build_run_id }}
           github-token: ${{ github.token }}
           path: publish-artifact
@@ -82,7 +82,7 @@ jobs:
           tag="Education"
           if gh release view "$tag" --repo "$GH_REPO" >/dev/null 2>&1; then
             gh release upload "$tag" "$installer" --clobber --repo "$GH_REPO"
-            gh release edit "$tag" --title "EdAll Desktop v2.6.4" --notes "EdAll Desktop installer. Download EdAll-Setup.exe and run it on Windows x64." --repo "$GH_REPO"
+            gh release edit "$tag" --title "EdAll Desktop v2.6.5" --notes "EdAll Desktop installer. Download EdAll-Setup.exe and run it on Windows x64." --repo "$GH_REPO"
           else
-            gh release create "$tag" "$installer" --title "EdAll Desktop v2.6.4" --notes "EdAll Desktop installer. Download EdAll-Setup.exe and run it on Windows x64." --repo "$GH_REPO"
+            gh release create "$tag" "$installer" --title "EdAll Desktop v2.6.5" --notes "EdAll Desktop installer. Download EdAll-Setup.exe and run it on Windows x64." --repo "$GH_REPO"
           fi
