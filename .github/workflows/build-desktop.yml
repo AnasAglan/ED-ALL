@@ -8,14 +8,50 @@ on:
       - "assets/edall.ico"
       - ".github/workflows/build-desktop.yml"
       - ".github/workflows/publish-desktop-release.yml"
+  pull_request:
+    branches: [main]
+    paths:
+      - "electron/**"
+      - "assets/edall.ico"
+      - ".github/workflows/build-desktop.yml"
+      - ".github/workflows/publish-desktop-release.yml"
   workflow_dispatch:
     inputs:
       confirm_build:
-        description: "Confirm that an isolated Windows installer build should run and upload an Actions artifact only."
+        description: "Confirm that an isolated Windows installer build should run and upload Actions artifacts only."
         required: true
         type: boolean
         default: false
+      msix_package_identity:
+        description: "Package Identity Name from Partner Center > Product identity."
+        required: false
+        type: string
+        default: ""
+      msix_publisher:
+        description: "Publisher value copied exactly from Partner Center > Product identity."
+        required: false
+        type: string
+        default: ""
+      msix_publisher_display_name:
+        description: "Publisher display name copied exactly from Partner Center."
+        required: false
+        type: string
+        default: ""
   workflow_call:
+    inputs:
+      confirm_build:
+        required: false
+        type: boolean
+        default: false
+      msix_package_identity:
+        required: false
+        type: string
+      msix_publisher:
+        required: false
+        type: string
+      msix_publisher_display_name:
+        required: false
+        type: string
     secrets:
       WINDOWS_CERTIFICATE_BASE64:
         required: false
@@ -203,9 +239,9 @@ jobs:
       - name: Build Microsoft Store MSIX package (optional)
         shell: pwsh
         env:
-          MSIX_PACKAGE_IDENTITY: ${{ vars.MSIX_PACKAGE_IDENTITY }}
-          MSIX_PUBLISHER: ${{ vars.MSIX_PUBLISHER }}
-          MSIX_PUBLISHER_DISPLAY_NAME: ${{ vars.MSIX_PUBLISHER_DISPLAY_NAME }}
+          MSIX_PACKAGE_IDENTITY: ${{ inputs.msix_package_identity || vars.MSIX_PACKAGE_IDENTITY }}
+          MSIX_PUBLISHER: ${{ inputs.msix_publisher || vars.MSIX_PUBLISHER }}
+          MSIX_PUBLISHER_DISPLAY_NAME: ${{ inputs.msix_publisher_display_name || vars.MSIX_PUBLISHER_DISPLAY_NAME }}
         run: |
           $ErrorActionPreference = 'Stop'
           if ([string]::IsNullOrWhiteSpace($env:MSIX_PACKAGE_IDENTITY) -or [string]::IsNullOrWhiteSpace($env:MSIX_PUBLISHER) -or [string]::IsNullOrWhiteSpace($env:MSIX_PUBLISHER_DISPLAY_NAME)) {
