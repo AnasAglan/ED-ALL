@@ -209,9 +209,9 @@ jobs:
       - name: Build Microsoft Store MSIX package (optional)
         shell: pwsh
         env:
-          MSIX_PACKAGE_IDENTITY: ${{ vars.MSIX_PACKAGE_IDENTITY }}
-          MSIX_PUBLISHER: ${{ vars.MSIX_PUBLISHER }}
-          MSIX_PUBLISHER_DISPLAY_NAME: ${{ vars.MSIX_PUBLISHER_DISPLAY_NAME }}
+          MSIX_PACKAGE_IDENTITY: EDALLEDALL
+          MSIX_PUBLISHER: CN=1EB02DD3-7C56-4C34-914F-D716D8B65504
+          MSIX_PUBLISHER_DISPLAY_NAME: ED ALL
         run: |
           $ErrorActionPreference = 'Stop'
           $identityValues = @($env:MSIX_PACKAGE_IDENTITY, $env:MSIX_PUBLISHER, $env:MSIX_PUBLISHER_DISPLAY_NAME)
