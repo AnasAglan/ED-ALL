@@ -315,6 +315,28 @@ jobs:
             Write-Host 'Preview MSIX package created and unpack-validated. It is NOT eligible for Microsoft Store submission.'
           }
 
+      - name: Upload Microsoft Store MSIX artifact (Partner Center identity configured)
+        if: ${{ hashFiles('EdAll-Store.msix') != '' }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: EdAll-Store-MSIX-v2.6.5
+          path: |
+            EdAll-Store.msix
+            EdAll-Store-IDENTITY-READY.txt
+          if-no-files-found: error
+          retention-days: 30
+
+      - name: Upload preview-only MSIX artifact (placeholder identity)
+        if: ${{ hashFiles('EdAll-Store-PREVIEW.msix') != '' }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: EdAll-Store-MSIX-PREVIEW-v2.6.5
+          path: |
+            EdAll-Store-PREVIEW.msix
+            EdAll-Store-PREVIEW-ONLY.txt
+          if-no-files-found: error
+          retention-days: 30
+
       - name: Compile NSIS Installer
         shell: pwsh
         run: |
@@ -396,27 +418,5 @@ jobs:
         with:
           name: EdAll-Desktop-Installer-v2.6.5
           path: EdAll-Setup.exe
-          if-no-files-found: error
-          retention-days: 30
-
-      - name: Upload Microsoft Store MSIX artifact (Partner Center identity configured)
-        if: ${{ hashFiles('EdAll-Store.msix') != '' }}
-        uses: actions/upload-artifact@v4
-        with:
-          name: EdAll-Store-MSIX-v2.6.5
-          path: |
-            EdAll-Store.msix
-            EdAll-Store-IDENTITY-READY.txt
-          if-no-files-found: error
-          retention-days: 30
-
-      - name: Upload preview-only MSIX artifact (placeholder identity)
-        if: ${{ hashFiles('EdAll-Store-PREVIEW.msix') != '' }}
-        uses: actions/upload-artifact@v4
-        with:
-          name: EdAll-Store-MSIX-PREVIEW-v2.6.5
-          path: |
-            EdAll-Store-PREVIEW.msix
-            EdAll-Store-PREVIEW-ONLY.txt
           if-no-files-found: error
           retention-days: 30
