@@ -39,6 +39,8 @@ test('retries throttling and transient provider failures only', () => {
   }
   assert.equal(isRetryableMediaError({ status: 404 }), false);
   assert.equal(isRetryableMediaError({ status: 401 }), false);
+  assert.equal(isRetryableMediaError({ name: 'TimeoutError' }), true);
+  assert.equal(isRetryableMediaError({ name: 'AbortError' }), false);
 });
 
 test('does not retry a transfer after the user cancels it', async () => {
