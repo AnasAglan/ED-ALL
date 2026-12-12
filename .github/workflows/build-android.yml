@@ -1049,11 +1049,16 @@ jobs:
                   String validatorType = resume.validator != null && resume.validator.startsWith("etag:")
                       ? "etag" : "modified";
                   String validatorValue = resume.validator == null ? null : resume.validator.substring(resume.validator.indexOf(':') + 1);
+                  if (resume.bytes > 0L && (validatorValue == null || validatorValue.isEmpty())) {
+                      // A byte offset alone cannot prove that two responses belong to
+                      // the same media entity. Without ETag/Last-Modified, restart safely.
+                      clearPartialTrack(partialFile, resumeFile);
+                      resume.bytes = 0L;
+                      resume.chunks = 0L;
+                  }
                   if (resume.bytes > 0L) {
                       requestBuilder.header("Range", "bytes=" + resume.bytes + "-");
-                      if (validatorValue != null && !validatorValue.isEmpty()) {
-                          requestBuilder.header("If-Range", validatorValue);
-                      }
+                      requestBuilder.header("If-Range", validatorValue);
                   }
 
                   Call call = HTTP.newCall(requestBuilder.build());
