@@ -668,7 +668,7 @@ if (singleInstanceLock) app.whenReady().then(async () => {
             headers: reference.headers,
             signal: control && control.signal && typeof AbortSignal.any === 'function'
               ? AbortSignal.any([control.signal, AbortSignal.timeout(6 * 60 * 60 * 1000)])
-              : (control && control.signal ? control.signal : AbortSignal.timeout(2 * 60 * 60 * 1000)),
+              : (control && control.signal ? control.signal : AbortSignal.timeout(6 * 60 * 60 * 1000)),
             redirect: 'follow',
             bypassCustomProtocolHandlers: true
           });
@@ -695,7 +695,7 @@ if (singleInstanceLock) app.whenReady().then(async () => {
             };
           }
         } catch (error) {
-          if ((control && control.signal && control.signal.aborted) || attempt === 2) throw error;
+          if ((control && control.signal && control.signal.aborted) || attempt === 4) throw error;
         }
         if (control && control.signal && control.signal.aborted) {
           throw new Error('تم إلغاء التنزيل.');
