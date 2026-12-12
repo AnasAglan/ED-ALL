@@ -142,6 +142,7 @@ function createOfflineDownloadJob(videoId, height) {
     id, videoId: String(videoId), height: Number(height), title: 'Video',
     status: 'preparing', error: null, result: null,
     signal: controller.signal,
+    isPaused() { return paused && !cancelled; },
     async checkpoint() {
       while (paused && !cancelled) {
         await new Promise(resolve => { wakePaused = resolve; });
@@ -261,7 +262,7 @@ async function openDownloadsWindow(userId = activeOfflineUserId) {
   await downloadsWindowRef.loadFile(path.join(__dirname, 'offline.html'), { query: { userId } });
   return true;
 }
-function withMediaIdleTimeout(source, timeoutMs = 90000) {
+function withMediaIdleTimeout(source, timeoutMs = 90000, control = null) {
   let timer = null;
   const upstream = source;
   const output = new Transform({
@@ -285,6 +286,10 @@ function withMediaIdleTimeout(source, timeoutMs = 90000) {
   const resetTimer = () => {
     clearTimer();
     timer = setTimeout(() => {
+      if (control && typeof control.isPaused === 'function' && control.isPaused()) {
+        resetTimer();
+        return;
+      }
       const error = new Error('The media stream stopped sending data for too long.');
       error.code = 'ETIMEDOUT';
       output.destroy(error);
@@ -726,7 +731,7 @@ if (singleInstanceLock) app.whenReady().then(async () => {
               contentType: upstream.headers.get('content-type') || reference.mimeType,
               contentRange: upstream.headers.get('content-range'),
               retryAfter: upstream.headers.get('retry-after'),
-              body: withMediaIdleTimeout(Readable.fromWeb(upstream.body))
+              body: withMediaIdleTimeout(Readable.fromWeb(upstream.body), 90000, control)
             };
           }
           const shouldRetry = [408, 425, 429, 500, 502, 503, 504].includes(upstream.status);
