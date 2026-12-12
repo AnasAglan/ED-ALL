@@ -792,22 +792,29 @@ if (singleInstanceLock) app.whenReady().then(async () => {
     await offlineLibrary.purgeExpired().catch(() => {});
     return openDownloadsWindow(activeOfflineUserId);
   });
-  ipcMain.handle('edall:get-active-downloads', async event => {
+  const assertOfflineControlFrame = event => {
+    if (windowRef && !windowRef.isDestroyed() && event.sender === windowRef.webContents) {
+      assertMainFrame(event);
+      return;
+    }
     assertDownloadsFrame(event);
+  };
+  ipcMain.handle('edall:get-active-downloads', async event => {
+    assertOfflineControlFrame(event);
     return getActiveOfflineDownloads();
   });
   ipcMain.handle('edall:pause-download', async (event, id) => {
-    assertDownloadsFrame(event);
+    assertOfflineControlFrame(event);
     const job = offlineDownloadJobs.get(String(id || ''));
     return job ? job.pause() : false;
   });
   ipcMain.handle('edall:resume-download', async (event, id) => {
-    assertDownloadsFrame(event);
+    assertOfflineControlFrame(event);
     const job = offlineDownloadJobs.get(String(id || ''));
     return job ? job.resume() : false;
   });
   ipcMain.handle('edall:cancel-download', async (event, id) => {
-    assertDownloadsFrame(event);
+    assertOfflineControlFrame(event);
     const job = offlineDownloadJobs.get(String(id || ''));
     return job ? job.cancel() : false;
   });
