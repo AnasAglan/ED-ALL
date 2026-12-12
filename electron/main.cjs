@@ -268,7 +268,11 @@ function getRegisteredStream(raw) {
     throw new Error('Only the active desktop yt-dlp stream can be saved.');
   }
   const stream = streams.get(url.pathname.slice(1));
-  if (!stream || stream.expire < Date.now()) throw new Error('The media source expired; reopen the lesson and try again.');
+  if (!stream || stream.expire < Date.now()) {
+    const error = new Error('The media source expired; refresh the yt-dlp formats and try again.');
+    error.status = 410;
+    throw error;
+  }
   return stream;
 }
 async function authorizeOfflineDownload({ courseId, lessonId, videoId, accessToken, supabaseUrl, publishableKey }) {
@@ -474,15 +478,18 @@ async function downloadOfflineVideo(id, height, courseId, lessonId, accessToken,
     const selected = bundle.videos.find(item => item.h === Number(height) && item.hasAudio === false);
     if (!selected) throw new Error('The selected quality has no separate video-only stream.');
     if (!bundle.audio || !bundle.audio.url) throw new Error('This video has no compatible separate audio stream and cannot be saved.');
-    const video = getRegisteredStream(selected.url);
-    const audio = getRegisteredStream(bundle.audio.url);
-    if (!video || !audio) throw new Error('The extracted media URLs expired. Please try the download again.');
-    const disk = await ensureOfflineDiskSpace(video, audio);
-    const totalBytes = Number(disk.estimatedBytes) > 0 ? Number(disk.estimatedBytes) : null;
-    video.sizeBytes = Number(disk.videoBytes) > 0 ? Number(disk.videoBytes) : video.sizeBytes;
-    audio.sizeBytes = Number(disk.audioBytes) > 0 ? Number(disk.audioBytes) : audio.sizeBytes;
-    downloadJob.setMeta({ title: bundle.title, totalBytes, stage: 'downloading' });
     try {
+      // Validate the short-lived registered stream tokens inside the refreshable
+      // attempt. If a token expires between the quality picker and Download,
+      // the next pass forces yt-dlp to issue fresh URLs instead of failing early.
+      const video = getRegisteredStream(selected.url);
+      const audio = getRegisteredStream(bundle.audio.url);
+      if (!video || !audio) throw new Error('The extracted media URLs expired. Please try the download again.');
+      const disk = await ensureOfflineDiskSpace(video, audio);
+      const totalBytes = Number(disk.estimatedBytes) > 0 ? Number(disk.estimatedBytes) : null;
+      video.sizeBytes = Number(disk.videoBytes) > 0 ? Number(disk.videoBytes) : video.sizeBytes;
+      audio.sizeBytes = Number(disk.audioBytes) > 0 ? Number(disk.audioBytes) : audio.sizeBytes;
+      downloadJob.setMeta({ title: bundle.title, totalBytes, stage: 'downloading' });
       const saved = await offlineLibrary.save({
         userId,
         title: bundle.title,
