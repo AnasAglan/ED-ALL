@@ -162,7 +162,7 @@ class OfflineLibrary {
         });
       }, {
         control,
-        maxAttempts: 5,
+        maxAttempts: 8,
         onRetry: ({ attempt }) => {
           if (typeof onProgress === 'function') {
             onProgress({ bytesDownloaded: baseBytes, totalBytes: expectedTotal, stage: role + '-retry-' + attempt });
