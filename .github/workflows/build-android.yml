@@ -403,8 +403,8 @@ jobs:
               private static final long MAX_DOWNLOAD_BYTES = 2L * 1024L * 1024L * 1024L;
               private static final OkHttpClient HTTP = new OkHttpClient.Builder()
                   .connectTimeout(25, java.util.concurrent.TimeUnit.SECONDS)
-                  .readTimeout(2, java.util.concurrent.TimeUnit.HOURS)
-                  .callTimeout(2, java.util.concurrent.TimeUnit.HOURS)
+                  .readTimeout(90, java.util.concurrent.TimeUnit.SECONDS)
+                  .callTimeout(6, java.util.concurrent.TimeUnit.HOURS)
                   .followRedirects(true)
                   .followSslRedirects(true)
                   .build();
@@ -431,7 +431,17 @@ jobs:
                       if (cancelled) throw new InterruptedIOException("Offline download cancelled.");
                   }
 
-                  public synchronized void pause() { if (!cancelled) paused = true; }
+                  public void pause() {
+                      Call call;
+                      synchronized (this) {
+                          if (cancelled) return;
+                          paused = true;
+                          call = activeCall;
+                      }
+                      // Interrupt a blocked socket read immediately. The track writer keeps
+                      // authenticated chunks and resumes from the next byte after resume().
+                      if (call != null) call.cancel();
+                  }
 
                   public synchronized void resume() {
                       paused = false;
@@ -751,6 +761,130 @@ jobs:
                   } catch (Exception ignored) { return null; }
               }
 
+              private static final class ResumeState {
+                  long bytes;
+                  long chunks;
+                  String validator;
+              }
+
+              private static final class MediaHttpException extends IOException {
+                  final int statusCode;
+                  final String retryAfter;
+                  MediaHttpException(int statusCode, String retryAfter) {
+                      super("YouTube stream download failed (HTTP " + statusCode + ").");
+                      this.statusCode = statusCode;
+                      this.retryAfter = retryAfter;
+                  }
+              }
+
+              private static final class RangeRejectedException extends IOException {
+                  RangeRejectedException(String message) { super(message); }
+              }
+
+              private static String offlineTrackId(String bundleId, String trackRole) {
+                  return UUID.nameUUIDFromBytes(
+                      ((bundleId == null ? "" : bundleId) + ":" + (trackRole == null ? "video" : trackRole))
+                          .getBytes(StandardCharsets.UTF_8)
+                  ).toString();
+              }
+
+              private static ResumeState inspectEncryptedPartial(
+                  File partialFile,
+                  String id,
+                  String userId,
+                  SecretKey key
+              ) throws Exception {
+                  ResumeState state = new ResumeState();
+                  if (!partialFile.isFile()) return state;
+                  try (RandomAccessFile file = new RandomAccessFile(partialFile, "rw")) {
+                      if (file.length() < HEADER_BYTES) {
+                          file.setLength(0L);
+                          return state;
+                      }
+                      byte[] magic = new byte[MAGIC.length];
+                      file.seek(0L);
+                      file.readFully(magic);
+                      if (!Arrays.equals(magic, MAGIC) || file.readInt() != CHUNK_SIZE) {
+                          file.setLength(0L);
+                          return state;
+                      }
+                      file.readLong(); // The final authenticated length is written only after completion.
+                      file.skipBytes(IV_LENGTH + TAG_LENGTH);
+                      long position = HEADER_BYTES;
+                      long validEnd = HEADER_BYTES;
+                      while (position + RECORD_PREFIX_BYTES + TAG_LENGTH <= file.length()) {
+                          file.seek(position);
+                          int plainLength;
+                          try { plainLength = file.readInt(); }
+                          catch (IOException truncated) { break; }
+                          if (plainLength <= 0 || plainLength > CHUNK_SIZE) break;
+                          long recordLength = RECORD_PREFIX_BYTES + (long) plainLength + TAG_LENGTH;
+                          if (position + recordLength > file.length()) break;
+                          byte[] iv = new byte[IV_LENGTH];
+                          byte[] sealed = new byte[plainLength + TAG_LENGTH];
+                          file.readFully(iv);
+                          file.readFully(sealed);
+                          try {
+                              Cipher decipher = Cipher.getInstance("AES/GCM/NoPadding");
+                              decipher.init(Cipher.DECRYPT_MODE, key, new GCMParameterSpec(TAG_BITS, iv));
+                              decipher.updateAAD(chunkAad(id, userId, state.chunks, plainLength));
+                              byte[] plain = decipher.doFinal(sealed);
+                              boolean valid = plain.length == plainLength;
+                              Arrays.fill(plain, (byte) 0);
+                              if (!valid) break;
+                          } catch (Exception invalidChunk) {
+                              break;
+                          } finally {
+                              Arrays.fill(iv, (byte) 0);
+                              Arrays.fill(sealed, (byte) 0);
+                          }
+                          state.bytes += plainLength;
+                          state.chunks++;
+                          position += recordLength;
+                          validEnd = position;
+                      }
+                      if (file.length() != validEnd) file.setLength(validEnd);
+                  }
+                  return state;
+              }
+
+              private static String readResumeValidator(File resumeFile) {
+                  try (FileInputStream input = new FileInputStream(resumeFile);
+                       ByteArrayOutputStream bytes = new ByteArrayOutputStream()) {
+                      byte[] buffer = new byte[1024];
+                      int count;
+                      while ((count = input.read(buffer)) != -1) bytes.write(buffer, 0, count);
+                      JSONObject value = new JSONObject(bytes.toString("UTF-8"));
+                      String etag = value.optString("etag", "");
+                      String modified = value.optString("lastModified", "");
+                      return !etag.isEmpty() ? etag : (!modified.isEmpty() ? modified : null);
+                  } catch (Exception ignored) { return null; }
+              }
+
+              private static void writeResumeValidator(File resumeFile, String etag, String lastModified) {
+                  try {
+                      if ((etag == null || etag.isEmpty()) && (lastModified == null || lastModified.isEmpty())) return;
+                      JSONObject value = new JSONObject();
+                      value.put("etag", etag == null ? "" : etag);
+                      value.put("lastModified", lastModified == null ? "" : lastModified);
+                      File temporary = new File(resumeFile.getAbsolutePath() + ".tmp");
+                      try (FileOutputStream output = new FileOutputStream(temporary)) {
+                          output.write(value.toString().getBytes(StandardCharsets.UTF_8));
+                          output.getFD().sync();
+                      }
+                      if (!temporary.renameTo(resumeFile)) {
+                          temporary.delete();
+                          throw new IOException("Could not save the media range validator.");
+                      }
+                  } catch (Exception ignored) {}
+              }
+
+              private static void clearPartialTrack(File partialFile, File resumeFile) {
+                  partialFile.delete();
+                  resumeFile.delete();
+                  new File(resumeFile.getAbsolutePath() + ".tmp").delete();
+              }
+
               private static JSONObject downloadTrack(
                   Context context,
                   String userId,
@@ -779,6 +913,77 @@ jobs:
                   long baseBytes,
                   long totalBytes
               ) throws Exception {
+                  String id = offlineTrackId(bundleId, trackRole);
+                  File directory = root(context);
+                  File partialFile = new File(directory, id + ".partial");
+                  File resumeFile = new File(directory, id + ".resume");
+                  Exception lastError = null;
+                  for (int attempt = 1; attempt <= 5; attempt++) {
+                      try {
+                          if (control != null) control.checkpoint();
+                          return downloadTrackAttempt(
+                              context, userId, videoId, title, height, streamUrl, trackRole, bundleId,
+                              id, control, progress, baseBytes, totalBytes, partialFile, resumeFile
+                          );
+                      } catch (Exception error) {
+                          lastError = error;
+                          if (control != null && control.isCancelled()) {
+                              clearPartialTrack(partialFile, resumeFile);
+                              throw error;
+                          }
+                          if (error instanceof RangeRejectedException) {
+                              // Never append data from a mismatched entity/range. Retry once from byte zero.
+                              clearPartialTrack(partialFile, resumeFile);
+                              if (attempt < 5) continue;
+                              throw error;
+                          }
+                          int status = error instanceof MediaHttpException
+                              ? ((MediaHttpException) error).statusCode : 0;
+                          if (status == 403 || status == 410) {
+                              // Signed URL expired: caller must refresh NewPipe metadata before retrying.
+                              clearPartialTrack(partialFile, resumeFile);
+                              throw error;
+                          }
+                          boolean retryable = status > 0
+                              ? OfflineTransferPolicy.isRetryableStatus(status)
+                              : error instanceof IOException;
+                          if (!retryable || attempt >= 5) {
+                              clearPartialTrack(partialFile, resumeFile);
+                              throw error;
+                          }
+                          if (control != null) control.checkpoint();
+                          String retryAfter = error instanceof MediaHttpException
+                              ? ((MediaHttpException) error).retryAfter : null;
+                          long delay = OfflineTransferPolicy.retryDelayMillis(attempt, retryAfter);
+                          try { Thread.sleep(delay); }
+                          catch (InterruptedException interrupted) {
+                              Thread.currentThread().interrupt();
+                              throw new InterruptedIOException("Offline media retry interrupted.");
+                          }
+                          if (control != null) control.checkpoint();
+                      }
+                  }
+                  if (lastError != null) throw lastError;
+                  throw new IOException("Offline media retry budget exhausted.");
+              }
+
+              private static JSONObject downloadTrackAttempt(
+                  Context context,
+                  String userId,
+                  String videoId,
+                  String title,
+                  int height,
+                  String streamUrl,
+                  String trackRole,
+                  String bundleId,
+                  String id,
+                  DownloadControl control,
+                  ProgressListener progress,
+                  long baseBytes,
+                  long totalBytes,
+                  File partialFile,
+                  File resumeFile
+              ) throws Exception {
                   if (userId == null || !userId.matches("(?i)[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}")) {
                       throw new Exception("تعذر ربط الفيديو بالحساب الحالي.");
                   }
@@ -798,46 +1003,86 @@ jobs:
                       throw new Exception("Not enough free storage for an offline video.");
                   }
 
-                  String id = UUID.randomUUID().toString();
                   File encryptedFile = new File(directory, id + ".edv");
-                  File partialFile = new File(directory, id + ".partial");
                   File metadataFile = new File(directory, id + ".json");
                   File metadataTemp = new File(directory, id + ".json.partial");
+                  SecretKey key = encryptionKey();
+                  ResumeState resume = inspectEncryptedPartial(partialFile, id, userId, key);
+                  resume.validator = readResumeValidator(resumeFile);
 
-                  Request request = new Request.Builder()
+                  Request.Builder requestBuilder = new Request.Builder()
                       .url(streamUrl)
-                      .header("User-Agent", "Mozilla/5.0 (Linux; Android 14; Mobile) AppleWebKit/537.36 Chrome/128.0.0.0 Mobile Safari/537.36")
-                      .build();
+                      .header("User-Agent", "Mozilla/5.0 (Linux; Android 14; Mobile) AppleWebKit/537.36 Chrome/128.0.0.0 Mobile Safari/537.36");
+                  if (resume.bytes > 0L) {
+                      requestBuilder.header("Range", "bytes=" + resume.bytes + "-");
+                      if (resume.validator != null) requestBuilder.header("If-Range", resume.validator);
+                  }
 
-                  Call call = HTTP.newCall(request);
+                  Call call = HTTP.newCall(requestBuilder.build());
                   if (control != null) {
                       control.setActiveCall(call);
                       control.checkpoint();
                   }
                   try (Response response = call.execute()) {
+                      int status = response.code();
                       if (!response.isSuccessful()) {
-                          throw new Exception("YouTube stream download failed (HTTP " + response.code() + ").");
+                          throw new MediaHttpException(status, response.header("Retry-After"));
                       }
                       ResponseBody body = response.body();
-                      if (body == null) throw new Exception("The video stream was empty.");
-                      long expected = body.contentLength();
-                      if (expected > MAX_DOWNLOAD_BYTES) {
-                          throw new Exception("This video exceeds the 2 GB offline limit.");
+                      if (body == null) throw new IOException("The video stream was empty.");
+
+                      long savedBytes = resume.bytes;
+                      long savedChunks = resume.chunks;
+                      if (savedBytes > 0L) {
+                          if (status == 206 && OfflineTransferPolicy.shouldAppend(
+                              savedBytes, status, response.header("Content-Range"),
+                              resume.validator, resume.validator == null
+                                  ? response.header("ETag") : (response.header("ETag") != null
+                                      ? response.header("ETag") : response.header("Last-Modified")))) {
+                              // The server acknowledged exactly the next encrypted chunk offset.
+                          } else if (status == 200) {
+                              // The server ignored Range or the If-Range validator changed: use the full body.
+                              try (RandomAccessFile reset = new RandomAccessFile(partialFile, "rw")) {
+                                  reset.setLength(0L);
+                                  reset.write(MAGIC);
+                                  reset.writeInt(CHUNK_SIZE);
+                                  reset.writeLong(0L);
+                                  reset.write(new byte[IV_LENGTH + TAG_LENGTH]);
+                                  reset.getFD().sync();
+                              }
+                              savedBytes = 0L;
+                              savedChunks = 0L;
+                              resume.validator = null;
+                          } else {
+                              throw new RangeRejectedException("The media server returned a mismatched byte range.");
+                          }
+                      } else if (status != 200) {
+                          throw new RangeRejectedException("The media server returned partial content without a requested range.");
                       }
 
-                      SecretKey key = encryptionKey();
-                      long written = 0;
-                      long chunkIndex = 0;
+                      long contentRangeTotal = OfflineTransferPolicy.parseTotalBytes(response.header("Content-Range"));
+                      long responseLength = body.contentLength();
+                      long expected = contentRangeTotal > 0L ? contentRangeTotal
+                          : (responseLength > 0L ? responseLength + savedBytes : -1L);
+                      if (expected > MAX_DOWNLOAD_BYTES) {
+                          throw new IOException("This video exceeds the 2 GB offline limit.");
+                      }
+                      String etag = response.header("ETag");
+                      String lastModified = response.header("Last-Modified");
+                      writeResumeValidator(resumeFile, etag, lastModified);
+
+                      long written = savedBytes;
+                      long chunkIndex = savedChunks;
                       byte[] plainBuffer = new byte[CHUNK_SIZE];
-
                       try (InputStream input = new BufferedInputStream(body.byteStream());
-                           FileOutputStream fileOutput = new FileOutputStream(partialFile);
+                           FileOutputStream fileOutput = new FileOutputStream(partialFile, savedBytes > 0L);
                            DataOutputStream output = new DataOutputStream(new BufferedOutputStream(fileOutput))) {
-                          output.write(MAGIC);
-                          output.writeInt(CHUNK_SIZE);
-                          output.writeLong(0L);
-                          output.write(new byte[IV_LENGTH + TAG_LENGTH]);
-
+                          if (savedBytes == 0L) {
+                              output.write(MAGIC);
+                              output.writeInt(CHUNK_SIZE);
+                              output.writeLong(0L);
+                              output.write(new byte[IV_LENGTH + TAG_LENGTH]);
+                          }
                           int count;
                           while (true) {
                               if (control != null) control.checkpoint();
@@ -847,7 +1092,7 @@ jobs:
                               written += count;
                               if (written > MAX_DOWNLOAD_BYTES) {
                                   Arrays.fill(plainBuffer, (byte) 0);
-                                  throw new Exception("This video exceeds the 2 GB offline limit.");
+                                  throw new IOException("This video exceeds the 2 GB offline limit.");
                               }
 
                               Cipher cipher = Cipher.getInstance("AES/GCM/NoPadding");
@@ -862,33 +1107,30 @@ jobs:
                               Arrays.fill(sealed, (byte) 0);
                               Arrays.fill(plainBuffer, 0, count, (byte) 0);
                               chunkIndex++;
-                              if (progress != null) progress.onProgress(baseBytes + written, totalBytes, trackRole);
+                              if (progress != null) progress.onProgress(baseBytes + written, expected > 0L ? expected + baseBytes : totalBytes, trackRole);
                               if (control != null) control.checkpoint();
                           }
-
                           output.flush();
                           fileOutput.getFD().sync();
                       } finally {
                           Arrays.fill(plainBuffer, (byte) 0);
                       }
 
-                      if (written <= 0 || (expected > 0 && written != expected) ||
+                      if (written <= 0L || (expected > 0L && written != expected) ||
                           !partialFile.isFile() || partialFile.length() <= HEADER_BYTES) {
-                          throw new Exception("The downloaded video is incomplete.");
+                          throw new IOException("The downloaded video is incomplete.");
                       }
 
-                      // Authenticate the chunk geometry and full plaintext length in the header.
                       try (RandomAccessFile header = new RandomAccessFile(partialFile, "rw")) {
                           header.seek(MAGIC.length);
                           header.writeInt(CHUNK_SIZE);
                           header.writeLong(written);
-
                           Cipher headerCipher = Cipher.getInstance("AES/GCM/NoPadding");
                           headerCipher.init(Cipher.ENCRYPT_MODE, key);
                           headerCipher.updateAAD(headerAad(id, userId, written));
                           byte[] headerTag = headerCipher.doFinal(new byte[0]);
                           if (headerTag.length != TAG_LENGTH) {
-                              throw new Exception("Could not authenticate offline video header.");
+                              throw new IOException("Could not authenticate offline video header.");
                           }
                           header.write(headerCipher.getIV());
                           header.write(headerTag);
@@ -897,8 +1139,9 @@ jobs:
                       }
 
                       if (!partialFile.renameTo(encryptedFile)) {
-                          throw new Exception("Could not finalize the encrypted video.");
+                          throw new IOException("Could not finalize the encrypted video.");
                       }
+                      resumeFile.delete();
 
                       JSONObject metadata = new JSONObject();
                       metadata.put("id", id);
@@ -918,15 +1161,9 @@ jobs:
                       if (!metadataTemp.renameTo(metadataFile)) {
                           encryptedFile.delete();
                           metadataTemp.delete();
-                          throw new Exception("Could not save offline video details.");
+                          throw new IOException("Could not save offline video details.");
                       }
                       return metadata;
-                  } catch (Exception error) {
-                      partialFile.delete();
-                      encryptedFile.delete();
-                      metadataFile.delete();
-                      metadataTemp.delete();
-                      throw error;
                   } finally {
                       if (control != null) control.clearActiveCall(call);
                   }
@@ -5135,6 +5372,8 @@ jobs:
           cp android/AppUpdateDownloadWorker.java android-project/app/src/main/java/app/lovable/edall/AppUpdateDownloadWorker.java
           cp android/UpdateTransferPolicy.java android-project/app/src/main/java/app/lovable/edall/UpdateTransferPolicy.java
           cp android-test/UpdateTransferPolicyTest.java android-project/app/src/test/java/app/lovable/edall/UpdateTransferPolicyTest.java
+          cp android/OfflineTransferPolicy.java android-project/app/src/main/java/app/lovable/edall/OfflineTransferPolicy.java
+          cp android-test/OfflineTransferPolicyTest.java android-project/app/src/test/java/app/lovable/edall/OfflineTransferPolicyTest.java
           cp android/res/xml/update_paths.xml android-project/app/src/main/res/xml/update_paths.xml
       - name: Verify Gradle Version
         run: gradle --version
