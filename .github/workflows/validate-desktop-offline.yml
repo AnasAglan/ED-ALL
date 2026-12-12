@@ -40,6 +40,13 @@ jobs:
           node --test --test-reporter=dot electron/offline-vault.test.cjs
           if ($LASTEXITCODE -ne 0) { throw 'Encrypted offline vault tests failed.' }
 
+      - name: Run media transfer retry policy tests
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          node --test --test-reporter=dot electron/offline-transfer-policy.test.cjs
+          if ($LASTEXITCODE -ne 0) { throw 'Media transfer retry policy tests failed.' }
+
       - name: Run encrypted offline library tests
         shell: pwsh
         run: |
