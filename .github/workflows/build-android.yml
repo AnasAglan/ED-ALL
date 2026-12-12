@@ -857,7 +857,7 @@ jobs:
                       JSONObject value = new JSONObject(bytes.toString("UTF-8"));
                       String etag = value.optString("etag", "");
                       String modified = value.optString("lastModified", "");
-                      return !etag.isEmpty() ? etag : (!modified.isEmpty() ? modified : null);
+                      return !etag.isEmpty() ? "etag:" + etag : (!modified.isEmpty() ? "modified:" + modified : null);
                   } catch (Exception ignored) { return null; }
               }
 
@@ -871,6 +871,10 @@ jobs:
                       try (FileOutputStream output = new FileOutputStream(temporary)) {
                           output.write(value.toString().getBytes(StandardCharsets.UTF_8));
                           output.getFD().sync();
+                      }
+                      if (resumeFile.exists() && !resumeFile.delete()) {
+                          temporary.delete();
+                          throw new IOException("Could not replace the saved media range validator.");
                       }
                       if (!temporary.renameTo(resumeFile)) {
                           temporary.delete();
@@ -1013,9 +1017,14 @@ jobs:
                   Request.Builder requestBuilder = new Request.Builder()
                       .url(streamUrl)
                       .header("User-Agent", "Mozilla/5.0 (Linux; Android 14; Mobile) AppleWebKit/537.36 Chrome/128.0.0.0 Mobile Safari/537.36");
+                  String validatorType = resume.validator != null && resume.validator.startsWith("etag:")
+                      ? "etag" : "modified";
+                  String validatorValue = resume.validator == null ? null : resume.validator.substring(resume.validator.indexOf(':') + 1);
                   if (resume.bytes > 0L) {
                       requestBuilder.header("Range", "bytes=" + resume.bytes + "-");
-                      if (resume.validator != null) requestBuilder.header("If-Range", resume.validator);
+                      if (validatorValue != null && !validatorValue.isEmpty()) {
+                          requestBuilder.header("If-Range", validatorValue);
+                      }
                   }
 
                   Call call = HTTP.newCall(requestBuilder.build());
@@ -1034,11 +1043,11 @@ jobs:
                       long savedBytes = resume.bytes;
                       long savedChunks = resume.chunks;
                       if (savedBytes > 0L) {
+                          String responseValidator = "etag".equals(validatorType)
+                              ? response.header("ETag") : response.header("Last-Modified");
                           if (status == 206 && OfflineTransferPolicy.shouldAppend(
                               savedBytes, status, response.header("Content-Range"),
-                              resume.validator, resume.validator == null
-                                  ? response.header("ETag") : (response.header("ETag") != null
-                                      ? response.header("ETag") : response.header("Last-Modified")))) {
+                              validatorValue, responseValidator)) {
                               // The server acknowledged exactly the next encrypted chunk offset.
                           } else if (status == 200) {
                               // The server ignored Range or the If-Range validator changed: use the full body.
