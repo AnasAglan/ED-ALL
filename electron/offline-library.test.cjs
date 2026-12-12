@@ -297,3 +297,72 @@ test('persists the last authorized ED-ALL account only inside OS-protected stora
   await library.clearRememberedAccount();
   assert.equal(await library.getRememberedAccount(), null);
 });
+
+
+test('retries an interrupted encrypted video stream without writing plaintext', async t => {
+  const videoBytes = Buffer.from('retry-video-content-'.repeat(24000));
+  const expected = Buffer.from(videoBytes);
+  let calls = 0;
+  const library = await createLibrary(t, async reference => {
+    calls++;
+    if (calls === 1) {
+      async function* interrupted() {
+        yield videoBytes.subarray(0, 300000);
+        throw Object.assign(new Error('socket closed during video transfer'), { code: 'ECONNRESET' });
+      }
+      return { status: 200, contentType: reference.mimeType, body: Readable.from(interrupted()) };
+    }
+    return { status: 200, contentType: reference.mimeType, body: Readable.from([videoBytes]) };
+  });
+  const saved = await library.save({
+    userId: USER_A,
+    title: 'Retry video',
+    videoId: 'abcdefghijk',
+    height: 720,
+    video: { url: 'opaque-video', mimeType: 'video/mp4' }
+  });
+  assert.equal(calls, 2);
+  const playback = await library.createResponse(saved.id, 'video', undefined, USER_A);
+  assert.deepEqual(await collect(playback.body), expected);
+  const file = await fs.readFile(library.mediaPath(saved.id, 'video'));
+  assert.equal(file.includes(Buffer.from('retry-video-content-')), false);
+});
+
+test('keeps a completed encrypted video track while retrying the separate audio track', async t => {
+  const videoBytes = Buffer.from('completed-video-track-'.repeat(9000));
+  const audioBytes = Buffer.from('retry-audio-track-'.repeat(5000));
+  const videoExpected = Buffer.from(videoBytes);
+  const audioExpected = Buffer.from(audioBytes);
+  let videoCalls = 0;
+  let audioCalls = 0;
+  const library = await createLibrary(t, async reference => {
+    if (reference.mimeType.startsWith('video/')) {
+      videoCalls++;
+      return { status: 200, contentType: 'video/mp4', body: Readable.from([videoBytes]) };
+    }
+    audioCalls++;
+    if (audioCalls === 1) {
+      async function* interrupted() {
+        yield audioBytes.subarray(0, 1000);
+        throw Object.assign(new Error('audio stream reset'), { code: 'ECONNRESET' });
+      }
+      return { status: 200, contentType: 'audio/mp4', body: Readable.from(interrupted()) };
+    }
+    return { status: 200, contentType: 'audio/mp4', body: Readable.from([audioBytes]) };
+  });
+  const saved = await library.save({
+    userId: USER_A,
+    title: 'Separate track retry',
+    videoId: 'abcdefghijk',
+    height: 1080,
+    video: { url: 'opaque-video', mimeType: 'video/mp4' },
+    audio: { url: 'opaque-audio', mimeType: 'audio/mp4' }
+  });
+  assert.equal(videoCalls, 1);
+  assert.equal(audioCalls, 2);
+  assert.equal(saved.hasSeparateAudio, true);
+  const video = await library.createResponse(saved.id, 'video', undefined, USER_A);
+  const audio = await library.createResponse(saved.id, 'audio', undefined, USER_A);
+  assert.deepEqual(await collect(video.body), videoExpected);
+  assert.deepEqual(await collect(audio.body), audioExpected);
+});

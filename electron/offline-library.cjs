@@ -5,6 +5,7 @@ const fs = require('node:fs/promises');
 const path = require('node:path');
 const { Readable } = require('node:stream');
 const { encryptMediaStream, createEncryptedMediaResponse } = require('./offline-vault.cjs');
+const { retryMediaOperation } = require('./offline-transfer-policy.cjs');
 const {
   assertSafeStorageAvailable,
   safeStorageEncryptString,
@@ -117,41 +118,55 @@ class OfflineLibrary {
     const expectedTotal = expectedVideo && expectedAudio ? expectedVideo + expectedAudio : null;
     let completedBeforeTrack = 0;
     const encryptOne = async (role, reference, baseBytes = 0) => {
-      if (control && typeof control.checkpoint === 'function') await control.checkpoint();
-      const response = await this.fetchMedia(reference, control);
-      if (!response || response.status !== 200 || !response.body) {
-        if (response && response.body) discardBody(response.body);
-        const status = response && Number.isFinite(Number(response.status)) ? Number(response.status) : 0;
-        const error = new Error('The media provider did not return a complete stream.' +
-          (status ? ' (HTTP ' + status + ')' : ''));
-        if (status) error.status = status;
-        throw error;
-      }
       const expectedPrefix = role === 'video' ? 'video/' : 'audio/';
       const declaredType = String(reference.mimeType || '').toLowerCase();
-      const responseType = String(response.contentType || '').split(';')[0].trim().toLowerCase();
       if (!declaredType.startsWith(expectedPrefix)) {
         throw new Error('The selected media track has an unexpected content type.');
       }
-      if (
-        responseType &&
-        responseType !== 'application/octet-stream' &&
-        !responseType.startsWith(expectedPrefix)
-      ) {
-        discardBody(response.body);
-        throw new Error('The media provider returned an unexpected media type; the file was not saved.');
-      }
+
       const filePath = this.mediaPath(id, role);
-      const descriptor = await encryptMediaStream({
-        source: response.body,
-        filePath,
-        safeStorage: this.safeStorage,
-        contentType: declaredType,
+      const descriptor = await retryMediaOperation(async () => {
+        if (control && typeof control.checkpoint === 'function') await control.checkpoint();
+        const response = await this.fetchMedia(reference, control);
+        if (!response || response.status !== 200 || !response.body) {
+          if (response && response.body) discardBody(response.body);
+          const status = response && Number.isFinite(Number(response.status)) ? Number(response.status) : 0;
+          const error = new Error('The media provider did not return a complete stream.' +
+            (status ? ' (HTTP ' + status + ')' : ''));
+          if (status) error.status = status;
+          if (response && response.retryAfter) error.retryAfter = response.retryAfter;
+          throw error;
+        }
+
+        const responseType = String(response.contentType || '').split(';')[0].trim().toLowerCase();
+        if (
+          responseType &&
+          responseType !== 'application/octet-stream' &&
+          !responseType.startsWith(expectedPrefix)
+        ) {
+          discardBody(response.body);
+          throw new Error('The media provider returned an unexpected media type; the file was not saved.');
+        }
+
+        return encryptMediaStream({
+          source: response.body,
+          filePath,
+          safeStorage: this.safeStorage,
+          contentType: declaredType,
+          control,
+          baseBytes,
+          totalBytes: expectedTotal,
+          onProgress: (bytesDownloaded, totalBytes) => {
+            if (typeof onProgress === 'function') onProgress({ bytesDownloaded, totalBytes, stage: role });
+          }
+        });
+      }, {
         control,
-        baseBytes,
-        totalBytes: expectedTotal,
-        onProgress: (bytesDownloaded, totalBytes) => {
-          if (typeof onProgress === 'function') onProgress({ bytesDownloaded, totalBytes, stage: role });
+        maxAttempts: 8,
+        onRetry: ({ attempt }) => {
+          if (typeof onProgress === 'function') {
+            onProgress({ bytesDownloaded: baseBytes, totalBytes: expectedTotal, stage: role + '-retry-' + attempt });
+          }
         }
       });
       createdFiles.push(filePath);

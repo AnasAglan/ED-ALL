@@ -3,7 +3,7 @@ const { execFile } = require('node:child_process');
 const fs = require('node:fs/promises');
 const path = require('node:path');
 const crypto = require('node:crypto');
-const { Readable } = require('node:stream');
+const { Readable, Transform } = require('node:stream');
 const { fileURLToPath } = require('node:url');
 const { OfflineLibrary } = require('./offline-library.cjs');
 const { assertSafeStorageAvailable } = require('./safe-storage-adapter.cjs');
@@ -142,6 +142,7 @@ function createOfflineDownloadJob(videoId, height) {
     id, videoId: String(videoId), height: Number(height), title: 'Video',
     status: 'preparing', error: null, result: null,
     signal: controller.signal,
+    isPaused() { return paused && !cancelled; },
     async checkpoint() {
       while (paused && !cancelled) {
         await new Promise(resolve => { wakePaused = resolve; });
@@ -261,6 +262,49 @@ async function openDownloadsWindow(userId = activeOfflineUserId) {
   await downloadsWindowRef.loadFile(path.join(__dirname, 'offline.html'), { query: { userId } });
   return true;
 }
+function withMediaIdleTimeout(source, timeoutMs = 90000, control = null) {
+  let timer = null;
+  const upstream = source;
+  const output = new Transform({
+    transform(chunk, encoding, callback) {
+      resetTimer();
+      callback(null, chunk);
+    },
+    flush(callback) {
+      clearTimer();
+      callback();
+    },
+    destroy(error, callback) {
+      clearTimer();
+      callback(error);
+    }
+  });
+  const clearTimer = () => {
+    if (timer) clearTimeout(timer);
+    timer = null;
+  };
+  const resetTimer = () => {
+    clearTimer();
+    timer = setTimeout(() => {
+      if (control && typeof control.isPaused === 'function' && control.isPaused()) {
+        resetTimer();
+        return;
+      }
+      const error = new Error('The media stream stopped sending data for too long.');
+      error.code = 'ETIMEDOUT';
+      output.destroy(error);
+    }, timeoutMs);
+    timer.unref?.();
+  };
+  resetTimer();
+  upstream.pipe(output);
+  output.once('close', () => {
+    clearTimer();
+    if (!upstream.destroyed) upstream.destroy();
+  });
+  return output;
+}
+
 function getRegisteredStream(raw) {
   let url;
   try { url = new URL(raw); } catch { throw new Error('Offline source is invalid.'); }
@@ -268,7 +312,11 @@ function getRegisteredStream(raw) {
     throw new Error('Only the active desktop yt-dlp stream can be saved.');
   }
   const stream = streams.get(url.pathname.slice(1));
-  if (!stream || stream.expire < Date.now()) throw new Error('The media source expired; reopen the lesson and try again.');
+  if (!stream || stream.expire < Date.now()) {
+    const error = new Error('The media source expired; refresh the yt-dlp formats and try again.');
+    error.status = 410;
+    throw error;
+  }
   return stream;
 }
 async function authorizeOfflineDownload({ courseId, lessonId, videoId, accessToken, supabaseUrl, publishableKey }) {
@@ -470,19 +518,22 @@ async function downloadOfflineVideo(id, height, courseId, lessonId, accessToken,
   });
   for (let attempt = 0; attempt < 2; attempt++) {
     await downloadJob.checkpoint();
-    const bundle = await extract(String(id), true);
+    const bundle = await extract(String(id), attempt > 0);
     const selected = bundle.videos.find(item => item.h === Number(height) && item.hasAudio === false);
     if (!selected) throw new Error('The selected quality has no separate video-only stream.');
     if (!bundle.audio || !bundle.audio.url) throw new Error('This video has no compatible separate audio stream and cannot be saved.');
-    const video = getRegisteredStream(selected.url);
-    const audio = getRegisteredStream(bundle.audio.url);
-    if (!video || !audio) throw new Error('The extracted media URLs expired. Please try the download again.');
-    const disk = await ensureOfflineDiskSpace(video, audio);
-    const totalBytes = Number(disk.estimatedBytes) > 0 ? Number(disk.estimatedBytes) : null;
-    video.sizeBytes = Number(disk.videoBytes) > 0 ? Number(disk.videoBytes) : video.sizeBytes;
-    audio.sizeBytes = Number(disk.audioBytes) > 0 ? Number(disk.audioBytes) : audio.sizeBytes;
-    downloadJob.setMeta({ title: bundle.title, totalBytes, stage: 'downloading' });
     try {
+      // Validate the short-lived registered stream tokens inside the refreshable
+      // attempt. If a token expires between the quality picker and Download,
+      // the next pass forces yt-dlp to issue fresh URLs instead of failing early.
+      const video = getRegisteredStream(selected.url);
+      const audio = getRegisteredStream(bundle.audio.url);
+      if (!video || !audio) throw new Error('The extracted media URLs expired. Please try the download again.');
+      const disk = await ensureOfflineDiskSpace(video, audio);
+      const totalBytes = Number(disk.estimatedBytes) > 0 ? Number(disk.estimatedBytes) : null;
+      video.sizeBytes = Number(disk.videoBytes) > 0 ? Number(disk.videoBytes) : video.sizeBytes;
+      audio.sizeBytes = Number(disk.audioBytes) > 0 ? Number(disk.audioBytes) : audio.sizeBytes;
+      downloadJob.setMeta({ title: bundle.title, totalBytes, stage: 'downloading' });
       const saved = await offlineLibrary.save({
         userId,
         title: bundle.title,
@@ -539,7 +590,8 @@ async function extract(id, force) {
   const task = (async () => {
     const dir = await toolReady;
     const raw = await run(path.join(dir, 'yt-dlp.exe'), [
-      '--dump-single-json', '--no-playlist', '--skip-download', '--no-warnings', '--socket-timeout', '15',
+      '--dump-single-json', '--no-playlist', '--skip-download', '--no-warnings',
+      '--socket-timeout', '30', '--retries', '10', '--extractor-retries', '5', '--fragment-retries', '10',
       '--js-runtimes', 'deno:' + path.join(dir, 'deno.exe'), 'https://www.youtube.com/watch?v=' + id
     ]);
     const info = JSON.parse(raw);
@@ -660,42 +712,49 @@ if (singleInstanceLock) app.whenReady().then(async () => {
     safeStorage,
     fetchMedia: async (reference, control) => {
       let lastStatus = 0;
-      for (let attempt = 0; attempt < 3; attempt++) {
+      let upstreamRetryAfter = null;
+      for (let attempt = 0; attempt < 8; attempt++) {
         try {
           const upstream = await net.fetch(reference.url, {
             headers: reference.headers,
             signal: control && control.signal && typeof AbortSignal.any === 'function'
-              ? AbortSignal.any([control.signal, AbortSignal.timeout(2 * 60 * 60 * 1000)])
-              : (control && control.signal ? control.signal : AbortSignal.timeout(2 * 60 * 60 * 1000)),
+              ? AbortSignal.any([control.signal, AbortSignal.timeout(6 * 60 * 60 * 1000)])
+              : (control && control.signal ? control.signal : AbortSignal.timeout(6 * 60 * 60 * 1000)),
             redirect: 'follow',
             bypassCustomProtocolHandlers: true
           });
           lastStatus = upstream.status;
+          upstreamRetryAfter = upstream.headers.get('retry-after');
           if (upstream.ok && upstream.body) {
             return {
               status: upstream.status,
               contentType: upstream.headers.get('content-type') || reference.mimeType,
               contentRange: upstream.headers.get('content-range'),
-              body: Readable.fromWeb(upstream.body)
+              retryAfter: upstream.headers.get('retry-after'),
+              body: withMediaIdleTimeout(Readable.fromWeb(upstream.body), 90000, control)
             };
           }
-          const shouldRetry = upstream.status === 429 || upstream.status >= 500;
+          const shouldRetry = [408, 425, 429, 500, 502, 503, 504].includes(upstream.status);
           if (upstream.body) await upstream.body.cancel().catch(() => {});
-          if (!shouldRetry || attempt === 2) {
+          if (!shouldRetry || attempt === 7) {
             return {
               status: upstream.status,
               body: null,
               contentType: upstream.headers.get('content-type') || reference.mimeType,
-              contentRange: upstream.headers.get('content-range')
+              contentRange: upstream.headers.get('content-range'),
+              retryAfter: upstream.headers.get('retry-after')
             };
           }
         } catch (error) {
-          if ((control && control.signal && control.signal.aborted) || attempt === 2) throw error;
+          if ((control && control.signal && control.signal.aborted) || attempt === 7) throw error;
         }
         if (control && control.signal && control.signal.aborted) {
           throw new Error('تم إلغاء التنزيل.');
         }
-        await new Promise(resolve => setTimeout(resolve, 500 * (attempt + 1)));
+        const retryAfter = Number(upstreamRetryAfter || 0);
+        await new Promise(resolve => setTimeout(resolve, retryAfter > 0
+          ? Math.min(15000, Math.max(250, retryAfter * 1000))
+          : Math.min(8000, 750 * (2 ** attempt))));
       }
       return { status: lastStatus, body: null, contentType: reference.mimeType };
     }
@@ -784,22 +843,29 @@ if (singleInstanceLock) app.whenReady().then(async () => {
     await offlineLibrary.purgeExpired().catch(() => {});
     return openDownloadsWindow(activeOfflineUserId);
   });
-  ipcMain.handle('edall:get-active-downloads', async event => {
+  const assertOfflineControlFrame = event => {
+    if (windowRef && !windowRef.isDestroyed() && event.sender === windowRef.webContents) {
+      assertMainFrame(event);
+      return;
+    }
     assertDownloadsFrame(event);
+  };
+  ipcMain.handle('edall:get-active-downloads', async event => {
+    assertOfflineControlFrame(event);
     return getActiveOfflineDownloads();
   });
   ipcMain.handle('edall:pause-download', async (event, id) => {
-    assertDownloadsFrame(event);
+    assertOfflineControlFrame(event);
     const job = offlineDownloadJobs.get(String(id || ''));
     return job ? job.pause() : false;
   });
   ipcMain.handle('edall:resume-download', async (event, id) => {
-    assertDownloadsFrame(event);
+    assertOfflineControlFrame(event);
     const job = offlineDownloadJobs.get(String(id || ''));
     return job ? job.resume() : false;
   });
   ipcMain.handle('edall:cancel-download', async (event, id) => {
-    assertDownloadsFrame(event);
+    assertOfflineControlFrame(event);
     const job = offlineDownloadJobs.get(String(id || ''));
     return job ? job.cancel() : false;
   });
