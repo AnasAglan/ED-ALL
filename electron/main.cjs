@@ -662,7 +662,7 @@ if (singleInstanceLock) app.whenReady().then(async () => {
     fetchMedia: async (reference, control) => {
       let lastStatus = 0;
       let upstreamRetryAfter = null;
-      for (let attempt = 0; attempt < 5; attempt++) {
+      for (let attempt = 0; attempt < 8; attempt++) {
         try {
           const upstream = await net.fetch(reference.url, {
             headers: reference.headers,
@@ -685,7 +685,7 @@ if (singleInstanceLock) app.whenReady().then(async () => {
           }
           const shouldRetry = [408, 425, 429, 500, 502, 503, 504].includes(upstream.status);
           if (upstream.body) await upstream.body.cancel().catch(() => {});
-          if (!shouldRetry || attempt === 4) {
+          if (!shouldRetry || attempt === 7) {
             return {
               status: upstream.status,
               body: null,
@@ -695,7 +695,7 @@ if (singleInstanceLock) app.whenReady().then(async () => {
             };
           }
         } catch (error) {
-          if ((control && control.signal && control.signal.aborted) || attempt === 4) throw error;
+          if ((control && control.signal && control.signal.aborted) || attempt === 7) throw error;
         }
         if (control && control.signal && control.signal.aborted) {
           throw new Error('تم إلغاء التنزيل.');
