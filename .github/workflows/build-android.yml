@@ -583,28 +583,20 @@ jobs:
               private static long estimateContentLength(String streamUrl) {
                   try {
                       Request head = new Request.Builder().url(streamUrl).head()
-                          .header("User-Agent", "Mozilla/5.0 (Linux; Android 14; Mobile) AppleWebKit/537.36 Chrome/128.0.0.0 Mobile Safari/537.36")
+                          .header("User-Agent", "Mozilla/5.0 (Linux; Android 14; Mobile) AppleWebKit/537.36 Chrome/128.0.0.0 Safari/537.36")
                           .build();
-                      try (Response response = HTTP.newCall(head).execute()) {
+                      Call call = HTTP.newCall(head);
+                      call.timeout().timeout(4, java.util.concurrent.TimeUnit.SECONDS);
+                      try (Response response = call.execute()) {
                           if (response.isSuccessful() && response.header("Content-Length") != null) {
                               long length = Long.parseLong(response.header("Content-Length"));
-                              if (length > 0) return length;
+                              if (length > 0L) return length;
                           }
                       }
                   } catch (Exception ignored) {}
-                  try {
-                      Request range = new Request.Builder().url(streamUrl).get()
-                          .header("Range", "bytes=0-0")
-                          .header("User-Agent", "Mozilla/5.0 (Linux; Android 14; Mobile) AppleWebKit/537.36 Chrome/128.0.0.0 Mobile Safari/537.36")
-                          .build();
-                      try (Response response = HTTP.newCall(range).execute()) {
-                          String contentRange = response.header("Content-Range", "");
-                          java.util.regex.Matcher matcher =
-                              java.util.regex.Pattern.compile("^bytes\\s+0-0/(\\d+)$", java.util.regex.Pattern.CASE_INSENSITIVE)
-                                  .matcher(contentRange);
-                          if (response.isSuccessful() && matcher.matches()) return Long.parseLong(matcher.group(1));
-                      }
-                  } catch (Exception ignored) {}
+                  // Metadata size is optional: the actual transfer discovers its
+                  // exact length from Content-Length or Content-Range. Avoid an
+                  // extra Range request that delays the user's first byte.
                   return -1L;
               }
 
@@ -663,6 +655,22 @@ jobs:
                   DownloadControl control,
                   ProgressListener progress
               ) throws Exception {
+                  return downloadBundle(context, userId, videoId, title, height, videoUrl, audioUrl,
+                      control, progress, null);
+              }
+
+              public static JSONObject downloadBundle(
+                  Context context,
+                  String userId,
+                  String videoId,
+                  String title,
+                  int height,
+                  String videoUrl,
+                  String audioUrl,
+                  DownloadControl control,
+                  ProgressListener progress,
+                  JSONObject preflightSpace
+              ) throws Exception {
                   if (userId == null || !userId.matches("(?i)[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}")) {
                       throw new Exception("تعذر ربط الفيديو بالحساب الحالي.");
                   }
@@ -672,7 +680,8 @@ jobs:
                   if (audioUrl == null || audioUrl.trim().isEmpty()) {
                       throw new Exception("لم يتم العثور على مسار صوت مستقل لهذا الفيديو.");
                   }
-                  JSONObject space = inspectDownloadSpace(context, videoUrl, audioUrl);
+                  JSONObject space = preflightSpace != null
+                      ? preflightSpace : inspectDownloadSpace(context, videoUrl, audioUrl);
                   String bundleId = UUID.randomUUID().toString();
                   JSONObject videoTrack = null;
                   JSONObject audioTrack = null;
@@ -2574,7 +2583,8 @@ jobs:
                                               JSONObject saved = OfflineMediaStore.downloadBundle(
                                                   context, authorizedUserId, videoId, title, selectedHeight, videoUrl, audioUrl,
                                                   downloadJob.control,
-                                                  (bytes, total, stage) -> downloadJob.update(bytes, total, stage));
+                                                  (bytes, total, stage) -> downloadJob.update(bytes, total, stage),
+                                                  space);
                                               saved.put("success", true);
                                               saved.put("message", "تم حفظ الصورة والصوت في ملفين مشفّرين.");
                                               downloadJob.finish("completed", "");
