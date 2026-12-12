@@ -786,6 +786,12 @@ jobs:
                   }
               }
 
+              public static boolean isExpiredMediaUrl(Throwable error) {
+                  return error instanceof MediaHttpException &&
+                      (((MediaHttpException) error).statusCode == 403 ||
+                       ((MediaHttpException) error).statusCode == 410);
+              }
+
               private static final class RangeRejectedException extends IOException {
                   RangeRejectedException(String message) { super(message); }
               }
@@ -2580,11 +2586,58 @@ jobs:
                                       ACTIVE_DOWNLOAD = downloadJob;
                                       executor.execute(() -> {
                                           try {
-                                              JSONObject saved = OfflineMediaStore.downloadBundle(
-                                                  context, authorizedUserId, videoId, title, selectedHeight, videoUrl, audioUrl,
-                                                  downloadJob.control,
-                                                  (bytes, total, stage) -> downloadJob.update(bytes, total, stage),
-                                                  space);
+                                              JSONObject saved;
+                                              try {
+                                                  saved = OfflineMediaStore.downloadBundle(
+                                                      context, authorizedUserId, videoId, title, selectedHeight, videoUrl, audioUrl,
+                                                      downloadJob.control,
+                                                      (bytes, total, stage) -> downloadJob.update(bytes, total, stage),
+                                                      space);
+                                              } catch (Exception firstError) {
+                                                  if (!OfflineMediaStore.isExpiredMediaUrl(firstError) || downloadJob.control.isCancelled()) {
+                                                      throw firstError;
+                                                  }
+                                                  // Signed Google Video URLs expire. Refresh with NewPipe once,
+                                                  // then retry using only the same video-only/audio-only pair.
+                                                  extractorCache.remove(videoId);
+                                                  cache.remove(videoId);
+                                                  cacheExpiresAt.remove(videoId);
+                                                  YoutubeStreamExtractor refreshed = (YoutubeStreamExtractor) ServiceList.YouTube
+                                                      .getStreamExtractor("https://www.youtube.com/watch?v=" + videoId);
+                                                  refreshed.fetchPage();
+                                                  extractorCache.put(videoId, refreshed);
+                                                  cacheExpiresAt.put(videoId, System.currentTimeMillis() + 15 * 60 * 1000L);
+                                                  VideoStream refreshedVideo = null;
+                                                  VideoStream refreshedLowest = null;
+                                                  for (VideoStream stream : refreshed.getVideoOnlyStreams()) {
+                                                      int streamHeight = stream.getHeight();
+                                                      if (streamHeight < 144 || stream.getUrl() == null) continue;
+                                                      if (refreshedLowest == null || streamHeight < refreshedLowest.getHeight()) refreshedLowest = stream;
+                                                      if (streamHeight <= selectedHeight &&
+                                                          (refreshedVideo == null || streamHeight > refreshedVideo.getHeight() ||
+                                                           (streamHeight == refreshedVideo.getHeight() && stream.getBitrate() > refreshedVideo.getBitrate()))) {
+                                                          refreshedVideo = stream;
+                                                      }
+                                                  }
+                                                  if (refreshedVideo == null) refreshedVideo = refreshedLowest;
+                                                  AudioStream refreshedAudio = null;
+                                                  for (AudioStream stream : refreshed.getAudioStreams()) {
+                                                      if (stream.getUrl() != null &&
+                                                          (refreshedAudio == null || stream.getAverageBitrate() > refreshedAudio.getAverageBitrate())) {
+                                                          refreshedAudio = stream;
+                                                      }
+                                                  }
+                                                  if (refreshedVideo == null || refreshedAudio == null) throw firstError;
+                                                  String refreshedTitle = refreshed.getName() == null ? title : refreshed.getName();
+                                                  JSONObject refreshedSpace = OfflineMediaStore.inspectDownloadSpace(
+                                                      context, refreshedVideo.getUrl(), refreshedAudio.getUrl());
+                                                  saved = OfflineMediaStore.downloadBundle(
+                                                      context, authorizedUserId, videoId, refreshedTitle, refreshedVideo.getHeight(),
+                                                      refreshedVideo.getUrl(), refreshedAudio.getUrl(),
+                                                      downloadJob.control,
+                                                      (bytes, total, stage) -> downloadJob.update(bytes, total, stage),
+                                                      refreshedSpace);
+                                              }
                                               saved.put("success", true);
                                               saved.put("message", "تم حفظ الصورة والصوت في ملفين مشفّرين.");
                                               downloadJob.finish("completed", "");
