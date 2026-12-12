@@ -52,6 +52,16 @@ if (process.isMainFrame && isPlatform) {
       ipcRenderer.invoke('edall:download-offline', id, Number(height), courseId, lessonId, accessToken, supabaseUrl, publishableKey),
     downloadOfflineVideo: (id, height, courseId, lessonId, accessToken, supabaseUrl, publishableKey) =>
       ipcRenderer.invoke('edall:download-offline', id, Number(height), courseId, lessonId, accessToken, supabaseUrl, publishableKey),
+    getActiveDownloads: () => ipcRenderer.invoke('edall:get-active-downloads'),
+    pauseDownload: id => ipcRenderer.invoke('edall:pause-download', id),
+    resumeDownload: id => ipcRenderer.invoke('edall:resume-download', id),
+    cancelDownload: id => ipcRenderer.invoke('edall:cancel-download', id),
+    onDownloadProgress: callback => {
+      if (typeof callback !== 'function') return () => {};
+      const handler = (_event, payload) => callback(payload);
+      ipcRenderer.on('edall:offline-download-update', handler);
+      return () => ipcRenderer.removeListener('edall:offline-download-update', handler);
+    },
     findOfflineDownload: (videoId) => ipcRenderer.invoke('edall:find-offline', videoId),
     openOfflineLibrary: (userId) =>
       ipcRenderer.invoke('edall:open-offline-library', userId),
