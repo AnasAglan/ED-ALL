@@ -44,12 +44,17 @@ test('retries throttling and transient provider failures only', () => {
 test('does not retry a transfer after the user cancels it', async () => {
   let calls = 0;
   const control = {
-    signal: { aborted: true },
-    async checkpoint() { throw Object.assign(new Error('cancelled'), { code: 'DOWNLOAD_CANCELLED' }); }
+    signal: { aborted: false },
+    async checkpoint() {
+      if (this.signal.aborted) {
+        throw Object.assign(new Error('cancelled'), { code: 'DOWNLOAD_CANCELLED' });
+      }
+    }
   };
   await assert.rejects(() => retryMediaOperation(async () => {
     calls++;
-    throw Object.assign(new Error('socket reset'), { code: 'ECONNRESET' });
+    control.signal.aborted = true;
+    throw Object.assign(new Error('socket reset while cancelling'), { code: 'ECONNRESET' });
   }, { control, maxAttempts: 5, sleep: async () => {} }));
   assert.equal(calls, 1);
 });
