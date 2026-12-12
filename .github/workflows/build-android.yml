@@ -418,6 +418,7 @@ jobs:
               public static final class DownloadControl {
                   private boolean paused;
                   private boolean cancelled;
+                  private boolean pauseInterruptPending;
                   private Call activeCall;
 
                   public synchronized void checkpoint() throws IOException {
@@ -437,6 +438,7 @@ jobs:
                           if (cancelled) return;
                           paused = true;
                           call = activeCall;
+                          if (call != null) pauseInterruptPending = true;
                       }
                       // Interrupt a blocked socket read immediately. The track writer keeps
                       // authenticated chunks and resumes from the next byte after resume().
@@ -460,6 +462,11 @@ jobs:
                   }
 
                   public synchronized boolean isCancelled() { return cancelled; }
+                  public synchronized boolean consumePauseInterrupt() {
+                      if (!pauseInterruptPending) return false;
+                      pauseInterruptPending = false;
+                      return true;
+                  }
 
                   public synchronized void setActiveCall(Call call) {
                       activeCall = call;
@@ -937,7 +944,7 @@ jobs:
                   File partialFile = new File(directory, id + ".partial");
                   File resumeFile = new File(directory, id + ".resume");
                   Exception lastError = null;
-                  for (int attempt = 1; attempt <= 5; attempt++) {
+                  for (int attempt = 1; attempt <= 8; attempt++) {
                       try {
                           if (control != null) control.checkpoint();
                           return downloadTrackAttempt(
@@ -950,10 +957,17 @@ jobs:
                               clearPartialTrack(partialFile, resumeFile);
                               throw error;
                           }
+                          if (control != null && control.consumePauseInterrupt()) {
+                              // A user pause cancels the current HTTP call, but it is not
+                              // a network failure and must not consume the retry budget.
+                              control.checkpoint();
+                              attempt--;
+                              continue;
+                          }
                           if (error instanceof RangeRejectedException) {
                               // Never append data from a mismatched entity/range. Retry once from byte zero.
                               clearPartialTrack(partialFile, resumeFile);
-                              if (attempt < 5) continue;
+                              if (attempt < 8) continue;
                               throw error;
                           }
                           int status = error instanceof MediaHttpException
@@ -966,7 +980,7 @@ jobs:
                           boolean retryable = status > 0
                               ? OfflineTransferPolicy.isRetryableStatus(status)
                               : error instanceof IOException;
-                          if (!retryable || attempt >= 5) {
+                          if (!retryable || attempt >= 8) {
                               clearPartialTrack(partialFile, resumeFile);
                               throw error;
                           }
@@ -1131,7 +1145,9 @@ jobs:
                               Arrays.fill(sealed, (byte) 0);
                               Arrays.fill(plainBuffer, 0, count, (byte) 0);
                               chunkIndex++;
-                              if (progress != null) progress.onProgress(baseBytes + written, expected > 0L ? expected + baseBytes : totalBytes, trackRole);
+                              long combinedTotal = totalBytes > 0L
+                                  ? totalBytes : (expected > 0L ? expected + baseBytes : -1L);
+                              if (progress != null) progress.onProgress(baseBytes + written, combinedTotal, trackRole);
                               if (control != null) control.checkpoint();
                           }
                           output.flush();
