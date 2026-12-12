@@ -3,7 +3,7 @@ const { execFile } = require('node:child_process');
 const fs = require('node:fs/promises');
 const path = require('node:path');
 const crypto = require('node:crypto');
-const { Readable } = require('node:stream');
+const { Readable, Transform } = require('node:stream');
 const { fileURLToPath } = require('node:url');
 const { OfflineLibrary } = require('./offline-library.cjs');
 const { assertSafeStorageAvailable } = require('./safe-storage-adapter.cjs');
@@ -261,6 +261,45 @@ async function openDownloadsWindow(userId = activeOfflineUserId) {
   await downloadsWindowRef.loadFile(path.join(__dirname, 'offline.html'), { query: { userId } });
   return true;
 }
+function withMediaIdleTimeout(source, timeoutMs = 90000) {
+  let timer = null;
+  const upstream = source;
+  const output = new Transform({
+    transform(chunk, encoding, callback) {
+      resetTimer();
+      callback(null, chunk);
+    },
+    flush(callback) {
+      clearTimer();
+      callback();
+    },
+    destroy(error, callback) {
+      clearTimer();
+      callback(error);
+    }
+  });
+  const clearTimer = () => {
+    if (timer) clearTimeout(timer);
+    timer = null;
+  };
+  const resetTimer = () => {
+    clearTimer();
+    timer = setTimeout(() => {
+      const error = new Error('The media stream stopped sending data for too long.');
+      error.code = 'ETIMEDOUT';
+      output.destroy(error);
+    }, timeoutMs);
+    timer.unref?.();
+  };
+  resetTimer();
+  upstream.pipe(output);
+  output.once('close', () => {
+    clearTimer();
+    if (!upstream.destroyed) upstream.destroy();
+  });
+  return output;
+}
+
 function getRegisteredStream(raw) {
   let url;
   try { url = new URL(raw); } catch { throw new Error('Offline source is invalid.'); }
@@ -687,7 +726,7 @@ if (singleInstanceLock) app.whenReady().then(async () => {
               contentType: upstream.headers.get('content-type') || reference.mimeType,
               contentRange: upstream.headers.get('content-range'),
               retryAfter: upstream.headers.get('retry-after'),
-              body: Readable.fromWeb(upstream.body)
+              body: withMediaIdleTimeout(Readable.fromWeb(upstream.body))
             };
           }
           const shouldRetry = [408, 425, 429, 500, 502, 503, 504].includes(upstream.status);
