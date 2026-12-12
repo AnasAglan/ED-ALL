@@ -470,7 +470,7 @@ async function downloadOfflineVideo(id, height, courseId, lessonId, accessToken,
   });
   for (let attempt = 0; attempt < 2; attempt++) {
     await downloadJob.checkpoint();
-    const bundle = await extract(String(id), true);
+    const bundle = await extract(String(id), attempt > 0);
     const selected = bundle.videos.find(item => item.h === Number(height) && item.hasAudio === false);
     if (!selected) throw new Error('The selected quality has no separate video-only stream.');
     if (!bundle.audio || !bundle.audio.url) throw new Error('This video has no compatible separate audio stream and cannot be saved.');
@@ -539,7 +539,8 @@ async function extract(id, force) {
   const task = (async () => {
     const dir = await toolReady;
     const raw = await run(path.join(dir, 'yt-dlp.exe'), [
-      '--dump-single-json', '--no-playlist', '--skip-download', '--no-warnings', '--socket-timeout', '15',
+      '--dump-single-json', '--no-playlist', '--skip-download', '--no-warnings',
+      '--socket-timeout', '30', '--retries', '10', '--extractor-retries', '5', '--fragment-retries', '10',
       '--js-runtimes', 'deno:' + path.join(dir, 'deno.exe'), 'https://www.youtube.com/watch?v=' + id
     ]);
     const info = JSON.parse(raw);
@@ -660,33 +661,37 @@ if (singleInstanceLock) app.whenReady().then(async () => {
     safeStorage,
     fetchMedia: async (reference, control) => {
       let lastStatus = 0;
-      for (let attempt = 0; attempt < 3; attempt++) {
+      let upstreamRetryAfter = null;
+      for (let attempt = 0; attempt < 5; attempt++) {
         try {
           const upstream = await net.fetch(reference.url, {
             headers: reference.headers,
             signal: control && control.signal && typeof AbortSignal.any === 'function'
-              ? AbortSignal.any([control.signal, AbortSignal.timeout(2 * 60 * 60 * 1000)])
+              ? AbortSignal.any([control.signal, AbortSignal.timeout(6 * 60 * 60 * 1000)])
               : (control && control.signal ? control.signal : AbortSignal.timeout(2 * 60 * 60 * 1000)),
             redirect: 'follow',
             bypassCustomProtocolHandlers: true
           });
           lastStatus = upstream.status;
+          upstreamRetryAfter = upstream.headers.get('retry-after');
           if (upstream.ok && upstream.body) {
             return {
               status: upstream.status,
               contentType: upstream.headers.get('content-type') || reference.mimeType,
               contentRange: upstream.headers.get('content-range'),
+              retryAfter: upstream.headers.get('retry-after'),
               body: Readable.fromWeb(upstream.body)
             };
           }
-          const shouldRetry = upstream.status === 429 || upstream.status >= 500;
+          const shouldRetry = [408, 425, 429, 500, 502, 503, 504].includes(upstream.status);
           if (upstream.body) await upstream.body.cancel().catch(() => {});
-          if (!shouldRetry || attempt === 2) {
+          if (!shouldRetry || attempt === 4) {
             return {
               status: upstream.status,
               body: null,
               contentType: upstream.headers.get('content-type') || reference.mimeType,
-              contentRange: upstream.headers.get('content-range')
+              contentRange: upstream.headers.get('content-range'),
+              retryAfter: upstream.headers.get('retry-after')
             };
           }
         } catch (error) {
@@ -695,7 +700,10 @@ if (singleInstanceLock) app.whenReady().then(async () => {
         if (control && control.signal && control.signal.aborted) {
           throw new Error('تم إلغاء التنزيل.');
         }
-        await new Promise(resolve => setTimeout(resolve, 500 * (attempt + 1)));
+        const retryAfter = Number(upstreamRetryAfter || 0);
+        await new Promise(resolve => setTimeout(resolve, retryAfter > 0
+          ? Math.min(15000, Math.max(250, retryAfter * 1000))
+          : Math.min(8000, 750 * (2 ** attempt))));
       }
       return { status: lastStatus, body: null, contentType: reference.mimeType };
     }
