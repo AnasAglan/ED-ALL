@@ -2128,6 +2128,7 @@ jobs:
               private final ExecutorService executor = Executors.newFixedThreadPool(3);
               private final Map<String, String> cache = new ConcurrentHashMap<>();
               private final Map<String, Long> cacheExpiresAt = new ConcurrentHashMap<>();
+              private final Map<String, YoutubeStreamExtractor> extractorCache = new ConcurrentHashMap<>();
               private static final AtomicBoolean downloadInProgress = new AtomicBoolean(false);
               private static volatile DownloadJob ACTIVE_DOWNLOAD;
 
@@ -2229,7 +2230,22 @@ jobs:
                   job.control.cancel();
                   return true;
               }
-          
+
+              @JavascriptInterface
+              public String getActiveDownloadSnapshotJson() {
+                  JSONObject job = getActiveDownloadSnapshot();
+                  return job == null ? "null" : job.toString();
+              }
+
+              @JavascriptInterface
+              public boolean pauseNativeDownload() { return pauseActiveDownload(); }
+
+              @JavascriptInterface
+              public boolean resumeNativeDownload() { return resumeActiveDownload(); }
+
+              @JavascriptInterface
+              public boolean cancelNativeDownload() { return cancelActiveDownload(); }
+
               public WebAppInterface(Context context, WebView webView) {
                   this.context = context;
                   this.webView = webView;
@@ -2284,6 +2300,7 @@ jobs:
                   }
                   cache.remove(videoId);
                   cacheExpiresAt.remove(videoId);
+                  extractorCache.remove(videoId);
           
                   executor.execute(() -> {
                       try {
@@ -2347,7 +2364,8 @@ jobs:
                           result.put("videos", videos);
                           String json = result.toString();
                           cache.put(videoId, json);
-                          cacheExpiresAt.put(videoId, System.currentTimeMillis() + 45 * 60 * 1000L);
+                          cacheExpiresAt.put(videoId, System.currentTimeMillis() + 15 * 60 * 1000L);
+                          extractorCache.put(videoId, extractor);
                           sendResult(callbackId, json);
                       } catch (Exception error) {
                           JSONObject result = new JSONObject();
@@ -2484,9 +2502,19 @@ jobs:
                           if (authorizedUserId == null) throw new Exception("هذا الفيديو غير متاح للتنزيل لهذا الحساب أو المحاضرة.");
                           OfflineMediaStore.rememberAccount(context, authorizedUserId);
 
-                          YoutubeStreamExtractor extractor = (YoutubeStreamExtractor) ServiceList.YouTube
-                              .getStreamExtractor("https://www.youtube.com/watch?v=" + videoId);
-                          extractor.fetchPage();
+                          Long formatsExpireAt = cacheExpiresAt.get(videoId);
+                          YoutubeStreamExtractor extractor = extractorCache.get(videoId);
+                          if (extractor == null || formatsExpireAt == null ||
+                              formatsExpireAt <= System.currentTimeMillis() + 60000L) {
+                              extractorCache.remove(videoId);
+                              cache.remove(videoId);
+                              cacheExpiresAt.remove(videoId);
+                              extractor = (YoutubeStreamExtractor) ServiceList.YouTube
+                                  .getStreamExtractor("https://www.youtube.com/watch?v=" + videoId);
+                              extractor.fetchPage();
+                              extractorCache.put(videoId, extractor);
+                              cacheExpiresAt.put(videoId, System.currentTimeMillis() + 15 * 60 * 1000L);
+                          }
                           List<VideoStream> videoOnly = extractor.getVideoOnlyStreams();
                           List<AudioStream> audioStreams = extractor.getAudioStreams();
                           if (videoOnly == null || videoOnly.isEmpty() || audioStreams == null || audioStreams.isEmpty()) {
@@ -2792,6 +2820,12 @@ jobs:
                   "        }" +
                   "      });" +
                   "    }," +
+                  "    getActiveDownloads: function() {" +
+                  "      try { var raw = window.AndroidBridge && window.AndroidBridge.getActiveDownloadSnapshotJson ? window.AndroidBridge.getActiveDownloadSnapshotJson() : 'null'; var job = JSON.parse(raw || 'null'); return Promise.resolve(job ? [job] : []); } catch(e) { return Promise.resolve([]); }" +
+                  "    }," +
+                  "    pauseDownload: function() { return Promise.resolve(!!(window.AndroidBridge && window.AndroidBridge.pauseNativeDownload && window.AndroidBridge.pauseNativeDownload())); }," +
+                  "    resumeDownload: function() { return Promise.resolve(!!(window.AndroidBridge && window.AndroidBridge.resumeNativeDownload && window.AndroidBridge.resumeNativeDownload())); }," +
+                  "    cancelDownload: function() { return Promise.resolve(!!(window.AndroidBridge && window.AndroidBridge.cancelNativeDownload && window.AndroidBridge.cancelNativeDownload())); }," +
                   "    downloadOfflineVideo: function(videoId, quality, courseId, lessonId, accessToken, supabaseUrl, publishableKey) {" +
                   "      return new Promise(function(resolve) {" +
                   "        var cbId = 'off_' + Date.now() + '_' + Math.random().toString(36).substr(2, 7);" +
