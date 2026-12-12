@@ -26,8 +26,13 @@ public final class OfflineTransferPolicy {
             long end = Long.parseLong(matcher.group(2));
             long total = Long.parseLong(matcher.group(3));
             if (start != savedOffset || end < start || total <= end) return false;
+            // If-Range already asks the server to return a full 200 response
+            // when the entity changed. Some providers omit ETag on 206 responses;
+            // compare it when present, but do not reject a valid range solely because
+            // the response omitted the validator header.
             if (expectedValidator != null && !expectedValidator.isEmpty() &&
-                !expectedValidator.equals(responseValidator == null ? "" : responseValidator)) {
+                responseValidator != null && !responseValidator.isEmpty() &&
+                !expectedValidator.equals(responseValidator)) {
                 return false;
             }
             return true;
