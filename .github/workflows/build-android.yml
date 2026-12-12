@@ -5529,7 +5529,7 @@ jobs:
       - name: Verify Gradle Version
         run: gradle --version
 
-      - name: Run Android update transfer policy tests
+      - name: Run Android update and encrypted offline transfer policy tests
         run: |
           cd android-project
           gradle :app:testReleaseUnitTest --no-daemon --stacktrace
