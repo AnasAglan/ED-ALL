@@ -24,6 +24,7 @@ function errorStatus(error) {
 function isRetryableMediaError(error, control = null) {
   if (control && control.signal && control.signal.aborted) return false;
   if (!error || error.code === 'DOWNLOAD_CANCELLED' || error.name === 'AbortError') return false;
+  if (error.name === 'TimeoutError') return true;
   const status = errorStatus(error);
   if (status) return RETRYABLE_HTTP_STATUSES.has(status);
   if (error.code && RETRYABLE_NETWORK_CODES.has(String(error.code))) return true;
