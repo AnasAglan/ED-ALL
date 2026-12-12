@@ -2408,9 +2408,33 @@ jobs:
                           }
                           result.put("videos", videos);
                           String json = result.toString();
+                          long expiresAt = System.currentTimeMillis() + 15 * 60 * 1000L;
                           cache.put(videoId, json);
-                          cacheExpiresAt.put(videoId, System.currentTimeMillis() + 15 * 60 * 1000L);
+                          cacheExpiresAt.put(videoId, expiresAt);
                           extractorCache.put(videoId, extractor);
+
+                          // Keep a bounded working set. The NewPipe extractor retains
+                          // stream metadata, so stale entries must not grow with every
+                          // video a user opens during a long app session.
+                          long pruneAt = System.currentTimeMillis();
+                          for (Map.Entry<String, Long> entry : cacheExpiresAt.entrySet()) {
+                              if (entry.getValue() == null || entry.getValue() <= pruneAt) {
+                                  String staleId = entry.getKey();
+                                  cache.remove(staleId);
+                                  cacheExpiresAt.remove(staleId);
+                                  extractorCache.remove(staleId);
+                              }
+                          }
+                          while (extractorCache.size() > 24) {
+                              String evicted = null;
+                              for (String candidate : extractorCache.keySet()) {
+                                  if (!videoId.equals(candidate)) { evicted = candidate; break; }
+                              }
+                              if (evicted == null) break;
+                              extractorCache.remove(evicted);
+                              cache.remove(evicted);
+                              cacheExpiresAt.remove(evicted);
+                          }
                           sendResult(callbackId, json);
                       } catch (Exception error) {
                           JSONObject result = new JSONObject();
