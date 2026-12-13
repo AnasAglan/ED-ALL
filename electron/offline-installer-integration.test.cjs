@@ -80,7 +80,7 @@ test('installer packages every local dependency required by the offline library'
   const offlineLibrary = read('offline-library.cjs');
   assert.ok(offlineLibrary.includes("require('./offline-transfer-policy.cjs')"),
     'offline-library.cjs must keep its retry policy dependency explicit');
-  const runtimeSources = workflow.match(/\\$runtimeSources = @\\(([^)]*)\\)/);
+  const runtimeSources = workflow.match(/\$runtimeSources = @\(([^)]*)\)/);
   assert.ok(runtimeSources, 'installer runtime source allowlist must be present');
   for (const file of ['offline-library.cjs','offline-vault.cjs','safe-storage-adapter.cjs','offline-transfer-policy.cjs']) {
     assert.ok(runtimeSources[1].includes("'" + file + "'"), 'installer source list is missing ' + file);
