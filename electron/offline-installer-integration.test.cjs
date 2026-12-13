@@ -76,10 +76,23 @@ test('preload exposes bounded download, account-sync and local library operation
   ]) assert.ok(preload.includes(marker), `preload bridge is missing ${marker}`);
 });
 
+test('installer packages every local dependency required by the offline library', () => {
+  const offlineLibrary = read('offline-library.cjs');
+  assert.ok(offlineLibrary.includes("require('./offline-transfer-policy.cjs')"),
+    'offline-library.cjs must keep its retry policy dependency explicit');
+  const runtimeSources = workflow.match(/\\$runtimeSources = @\\(([^)]*)\\)/);
+  assert.ok(runtimeSources, 'installer runtime source allowlist must be present');
+  for (const file of ['offline-library.cjs','offline-vault.cjs','safe-storage-adapter.cjs','offline-transfer-policy.cjs']) {
+    assert.ok(runtimeSources[1].includes("'" + file + "'"), 'installer source list is missing ' + file);
+  }
+  assert.ok(workflow.includes("const { OfflineLibrary } = require('./offline-library.cjs')"),
+    'installer must load the staged offline-library module and resolve its dependencies before packaging');
+});
+
 test('installer copies all runtime modules and requires explicit release confirmation', () => {
   for (const file of [
     'main.cjs','preload.cjs','updater.cjs','updater-preload.cjs','updater-ui.js','updater.html','offline-library.cjs','offline-vault.cjs',
-    'safe-storage-adapter.cjs','offline.html','offline.js','offline-start.html','offline-start.js'
+    'safe-storage-adapter.cjs','offline-transfer-policy.cjs','offline.html','offline.js','offline-start.html','offline-start.js'
   ]) assert.ok(workflow.includes(`'${file}'`), `installer source list is missing ${file}`);
   assert.ok(workflow.includes('confirm_build'));
   assert.ok(publishWorkflow.includes('confirm_public_release'));
